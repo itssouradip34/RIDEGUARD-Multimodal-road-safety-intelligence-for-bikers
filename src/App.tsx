@@ -132,7 +132,7 @@ export default function App() {
           <TrendChart history={history} />
         </div>
         <div className="lg:col-span-5">
-          <EmergencyPanel />
+          <EmergencyPanel riderSpeed={sim.environment.riderSpeed} onCrashStart={() => setRunning(false)} />
         </div>
 
         <div className="lg:col-span-12">

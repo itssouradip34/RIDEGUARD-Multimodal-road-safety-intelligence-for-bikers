@@ -1,0 +1,474 @@
+diff --git a/README.md b/README.md
+index bad9520..479b1f0 100644
+--- a/README.md
++++ b/README.md
+@@ -37,7 +37,7 @@ Six modules share one engine:
+ | 3 | Curve advisor | Curve radius, lateral demand, a guide speed |
+ | 4 | Crowdsourced hazards | Potholes, speed breakers, water, construction, from riders |
+ | 5 | Pedestrian and heavy vehicle | Pedestrian crossing, unsafe overtake, lateral clearance |
+-| 6 | Emergency | Breakdown type, nearby mechanics, SOS, location sharing (crash detection is planned, not built) |
++| 6 | Emergency | Simulated crash detection with a cancel countdown, breakdown type, nearby mechanics, SOS, location sharing |
+ 
+ Key capabilities:
+ 
+@@ -89,6 +89,16 @@ The model produces a fast car in the right rear lane and a truck that holds stat
+ - **GPS** gives the position, the route segment and the curve geometry. The IMU event gets a location only when the GPS sample is close in time.
+ - **Head pose** from the phone tells the system when the rider looks in a mirror or down, so a warning can wait for a safer second.
+ 
++### Crash detection (Module 6)
++
++Logic lives in `src/engine/crash.ts` and is covered by `src/engine/__tests__/crash.test.ts`. The IMU data is scripted, not measured. A crash is confirmed only when all of these hold:
++
++- an impact of 4 g or more happened in the last 3 s,
++- the bike is tilted 60° or more from upright,
++- the speed is 5 km/h or less, and the last two hold for 0.5 s without a break.
++
++Then a 20 s countdown starts. The rider can cancel it. If the countdown ends, the simulated alert goes to one emergency contact. A switch turns the automatic alert off. The scripted pothole and dropped-phone cases do not trigger it, and tests check this. All four thresholds and the countdown length are prototype values, not validated crash-detection coefficients. Use the **Simulate crash** button in the Emergency panel to run it.
++
+ ### Risk engine
+ 
+ Every detection gets one score:
+diff --git a/src/App.tsx b/src/App.tsx
+index f8dabbe..5fa72b8 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -132,7 +132,7 @@ export default function App() {
+           <TrendChart history={history} />
+         </div>
+         <div className="lg:col-span-5">
+-          <EmergencyPanel />
++          <EmergencyPanel riderSpeed={sim.environment.riderSpeed} onCrashStart={() => setRunning(false)} />
+         </div>
+ 
+         <div className="lg:col-span-12">
+diff --git a/src/components/EmergencyPanel.tsx b/src/components/EmergencyPanel.tsx
+index be0433f..18dde2c 100644
+--- a/src/components/EmergencyPanel.tsx
++++ b/src/components/EmergencyPanel.tsx
+@@ -1,4 +1,5 @@
+-import { useState } from 'react';
++import { useEffect, useState } from 'react';
++import { CRASH_PARAMS, crashStateAt } from '../engine/crash';
+ import { Card, Pill } from './Card';
+ 
+ const CATEGORIES = ['Puncture', 'Engine failure', 'Battery failure', 'Fuel shortage', 'Accident', 'Overheating'];
+@@ -9,9 +10,55 @@ const MECHANICS = [
+   { name: 'Highway Motor Care', distance: 3.4, eta: 12, phone: '+91 •••• •• 1176', open: false },
+ ];
+ 
+-export function EmergencyPanel() {
++interface CrashRun {
++  /** performance.now() value when the simulated impact happened. */
++  startedAt: number;
++  /** Rider speed at impact, km/h. */
++  speed: number;
++  /** Seconds after impact when the rider cancelled, or null. */
++  cancelledAt: number | null;
++}
++
++interface EmergencyPanelProps {
++  /** Current simulated rider speed in km/h, used as the pre-impact speed. */
++  riderSpeed: number;
++  /** Called when a simulated crash starts, so the host can pause the demo. */
++  onCrashStart?: () => void;
++}
++
++export function EmergencyPanel({ riderSpeed, onCrashStart }: EmergencyPanelProps) {
+   const [problem, setProblem] = useState<string | null>(null);
+   const [status, setStatus] = useState('No assistance request active.');
++  const [autoAlert, setAutoAlert] = useState(true);
++  const [crash, setCrash] = useState<CrashRun | null>(null);
++  const [now, setNow] = useState(0);
++
++  const crashState = crash
++    ? crashStateAt({
++        elapsed: (now - crash.startedAt) / 1000,
++        preSpeedKmh: crash.speed,
++        cancelledAt: crash.cancelledAt,
++        autoAlert,
++      })
++    : null;
++  const crashActive = crash !== null && !crashState?.terminal;
++
++  useEffect(() => {
++    if (!crashActive) return;
++    const id = window.setInterval(() => setNow(performance.now()), 100);
++    return () => window.clearInterval(id);
++  }, [crashActive]);
++
++  const startCrash = () => {
++    const t = performance.now();
++    setNow(t);
++    setCrash({ startedAt: t, speed: Math.max(riderSpeed, 10), cancelledAt: null });
++    onCrashStart?.();
++  };
++
++  const cancelCrash = () => {
++    setCrash((c) => (c ? { ...c, cancelledAt: (performance.now() - c.startedAt) / 1000 } : c));
++  };
+ 
+   const select = (category: string) => {
+     setProblem(category);
+@@ -24,6 +71,81 @@ export function EmergencyPanel() {
+       subtitle="Breakdown categories, nearby support and location sharing"
+       action={<Pill color="#f87171">Module 6</Pill>}
+     >
++      <div className="mb-3 rounded-lg border border-slate-800 bg-slate-950/60 p-2" aria-live="polite">
++        <div className="flex items-center justify-between">
++          <span className="text-[11px] font-medium text-slate-300">Crash detection</span>
++          <button
++            onClick={() => setAutoAlert((a) => !a)}
++            disabled={crashActive}
++            className="rounded border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:border-slate-500 disabled:opacity-40"
++          >
++            Auto-alert: {autoAlert ? 'ON' : 'OFF'}
++          </button>
++        </div>
++
++        {crashState === null ? (
++          <p className="mt-1.5 text-[10px] leading-snug text-slate-500">
++            Monitoring (simulated IMU). A crash needs an impact of {CRASH_PARAMS.impactG} g or more, then the bike
++            lying down and still. Use the button to run a scripted crash at the current rider speed.
++          </p>
++        ) : null}
++
++        {crashState?.phase === 'checking' ? (
++          <p className="mt-1.5 text-[11px] text-amber-300">
++            Impact detected ({crashState.peakG.toFixed(1)} g). Checking that the bike is down and still…
++          </p>
++        ) : null}
++
++        {crashState?.phase === 'countdown' ? (
++          <div className="mt-1.5">
++            <p className="text-[11px] text-red-300">
++              Crash detected. Alert goes to your emergency contact in{' '}
++              <span className="tnum text-base font-semibold">{Math.ceil(crashState.secondsLeft ?? 0)}</span> s.
++            </p>
++            <button
++              onClick={cancelCrash}
++              className="mt-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-white"
++            >
++              I'm OK. Cancel alert
++            </button>
++          </div>
++        ) : null}
++
++        {crashState?.phase === 'alert_sent' ? (
++          <p className="mt-1.5 text-[11px] text-red-300">
++            Alert sent (simulated) to 1 emergency contact with the last GPS fix. No response from the rider.
++          </p>
++        ) : null}
++
++        {crashState?.phase === 'cancelled' ? (
++          <p className="mt-1.5 text-[11px] text-emerald-300">Alert cancelled by the rider. No message was sent.</p>
++        ) : null}
++
++        {crashState?.phase === 'detected_no_alert' ? (
++          <p className="mt-1.5 text-[11px] text-amber-300">
++            Crash detected, but auto-alert is OFF. No message was sent.
++          </p>
++        ) : null}
++
++        {crashState ? (
++          <p className="mt-1 tnum text-[10px] text-slate-500">
++            Peak {crashState.peakG.toFixed(1)} g · tilt {crashState.latest.tiltDeg.toFixed(0)}° · speed{' '}
++            {crashState.latest.speedKmh.toFixed(0)} km/h
++          </p>
++        ) : null}
++
++        <div className="mt-1.5">
++          {crash === null || crashState?.terminal ? (
++            <button
++              onClick={crash === null ? startCrash : () => setCrash(null)}
++              className="rounded-lg border border-slate-700 px-3 py-1 text-[11px] text-slate-300 hover:border-slate-500"
++            >
++              {crash === null ? 'Simulate crash' : 'Reset crash demo'}
++            </button>
++          ) : null}
++        </div>
++      </div>
++
+       <div className="grid grid-cols-2 gap-1.5">
+         {CATEGORIES.map((c) => (
+           <button
+diff --git a/src/engine/__tests__/crash.test.ts b/src/engine/__tests__/crash.test.ts
+new file mode 100644
+index 0000000..4f67479
+--- /dev/null
++++ b/src/engine/__tests__/crash.test.ts
+@@ -0,0 +1,120 @@
++import { describe, expect, it } from 'vitest';
++import { CRASH_PARAMS, crashStateAt, detectCrash, scenarioSamples } from '../crash';
++import type { ImuSample } from '../crash';
++
++const P = CRASH_PARAMS;
++
++function detect(kind: 'crash' | 'pothole' | 'phone_drop', speed = 45, upTo = 30) {
++  return detectCrash(scenarioSamples(kind, speed, upTo));
++}
++
++describe('detectCrash', () => {
++  it('confirms the scripted crash shortly after the bike stops', () => {
++    const at = detect('crash');
++    expect(at).not.toBeNull();
++    expect(at!).toBeGreaterThan(1.5);
++    expect(at!).toBeLessThan(2.5);
++  });
++
++  it('does not trigger on a pothole spike (bike stays upright and moving)', () => {
++    expect(detect('pothole')).toBeNull();
++  });
++
++  it('does not trigger on a dropped phone while the rider keeps moving', () => {
++    expect(detect('phone_drop')).toBeNull();
++  });
++
++  it('does not trigger on a tilted, stationary bike with no impact (parked on its stand)', () => {
++    const samples: ImuSample[] = Array.from({ length: 100 }, (_, i) => ({
++      t: i * 0.1,
++      accelG: 1,
++      tiltDeg: 75,
++      speedKmh: 0,
++    }));
++    expect(detectCrash(samples)).toBeNull();
++  });
++
++  it('does not trigger on an impact alone (bike stays upright)', () => {
++    const samples: ImuSample[] = Array.from({ length: 50 }, (_, i) => ({
++      t: i * 0.1,
++      accelG: i < 2 ? 8 : 1,
++      tiltDeg: 10,
++      speedKmh: 0,
++    }));
++    expect(detectCrash(samples)).toBeNull();
++  });
++
++  it('needs the down-and-still condition to hold, not a single sample', () => {
++    const samples: ImuSample[] = Array.from({ length: 50 }, (_, i) => ({
++      t: i * 0.1,
++      accelG: i === 0 ? 7 : 1,
++      tiltDeg: i === 10 ? 80 : 10,
++      speedKmh: i === 10 ? 0 : 40,
++    }));
++    expect(detectCrash(samples)).toBeNull();
++  });
++
++  it('ignores an old impact outside the time window', () => {
++    const samples: ImuSample[] = Array.from({ length: 200 }, (_, i) => ({
++      t: i * 0.1,
++      accelG: i === 0 ? 7 : 1,
++      // Bike only goes down and still after 10 s, far past the 3 s window.
++      tiltDeg: i * 0.1 >= 10 ? 80 : 10,
++      speedKmh: i * 0.1 >= 10 ? 0 : 40,
++    }));
++    expect(detectCrash(samples)).toBeNull();
++  });
++});
++
++describe('crashStateAt', () => {
++  const base = { preSpeedKmh: 45, cancelledAt: null, autoAlert: true };
++
++  it('starts in the checking phase right after impact', () => {
++    const s = crashStateAt({ ...base, elapsed: 0.5 });
++    expect(s.phase).toBe('checking');
++    expect(s.terminal).toBe(false);
++    expect(s.detectedAt).toBeNull();
++    expect(s.peakG).toBeGreaterThanOrEqual(P.impactG);
++  });
++
++  it('runs a countdown once the crash is confirmed', () => {
++    const detectedAt = detect('crash')!;
++    const s = crashStateAt({ ...base, elapsed: detectedAt + 5 });
++    expect(s.phase).toBe('countdown');
++    expect(s.secondsLeft).toBeCloseTo(P.countdownS - 5, 5);
++    expect(s.terminal).toBe(false);
++  });
++
++  it('sends the alert when the countdown runs out', () => {
++    const detectedAt = detect('crash')!;
++    const s = crashStateAt({ ...base, elapsed: detectedAt + P.countdownS });
++    expect(s.phase).toBe('alert_sent');
++    expect(s.terminal).toBe(true);
++  });
++
++  it('stays cancelled after the rider cancels during the countdown', () => {
++    const detectedAt = detect('crash')!;
++    const cancelledAt = detectedAt + 6;
++    const soon = crashStateAt({ ...base, elapsed: cancelledAt + 1, cancelledAt });
++    const later = crashStateAt({ ...base, elapsed: detectedAt + P.countdownS + 30, cancelledAt });
++    expect(soon.phase).toBe('cancelled');
++    expect(later.phase).toBe('cancelled');
++  });
++
++  it('does not let a cancel that comes after the alert undo it', () => {
++    const detectedAt = detect('crash')!;
++    const s = crashStateAt({
++      ...base,
++      elapsed: detectedAt + P.countdownS + 5,
++      cancelledAt: detectedAt + P.countdownS + 2,
++    });
++    expect(s.phase).toBe('alert_sent');
++  });
++
++  it('never sends an alert when auto-alert is switched off', () => {
++    const detectedAt = detect('crash')!;
++    const s = crashStateAt({ ...base, autoAlert: false, elapsed: detectedAt + P.countdownS + 60 });
++    expect(s.phase).toBe('detected_no_alert');
++    expect(s.terminal).toBe(true);
++  });
++});
+diff --git a/src/engine/crash.ts b/src/engine/crash.ts
+new file mode 100644
+index 0000000..21d9e59
+--- /dev/null
++++ b/src/engine/crash.ts
+@@ -0,0 +1,149 @@
++/**
++ * Module 6: crash detection, countdown and auto-alert.
++ *
++ * Pure TypeScript, no UI. All IMU data is simulated. Every threshold below is a
++ * prototype value, not a validated crash-detection coefficient.
++ */
++
++export interface ImuSample {
++  /** Seconds since the start of the scenario. */
++  t: number;
++  /** Acceleration magnitude in g (1.0 = resting). */
++  accelG: number;
++  /** Bike tilt from upright in degrees. 90 = lying on its side. */
++  tiltDeg: number;
++  /** Ground speed in km/h. */
++  speedKmh: number;
++}
++
++export type ScenarioKind = 'crash' | 'pothole' | 'phone_drop';
++
++/** Prototype thresholds. */
++export const CRASH_PARAMS = {
++  /** A shock at or above this many g counts as an impact. */
++  impactG: 4,
++  /** The bike must lie at least this far from upright... */
++  tiltDeg: 60,
++  /** ...and be at or below this speed (km/h)... */
++  stillKmh: 5,
++  /** ...continuously for this many seconds... */
++  holdS: 0.5,
++  /** ...and an impact must have happened within this many seconds before. */
++  impactWindowS: 3,
++  /** Seconds the rider has to cancel before the alert goes out. */
++  countdownS: 20,
++} as const;
++
++const SAMPLE_DT = 0.1;
++
++function round3(x: number): number {
++  return Math.round(x * 1000) / 1000;
++}
++
++function sampleAt(kind: ScenarioKind, t: number, preSpeedKmh: number): ImuSample {
++  switch (kind) {
++    case 'crash':
++      return {
++        t,
++        accelG: t < 0.2 ? 7.2 : 1.0,
++        tiltDeg: 10 + 70 * Math.min(t / 0.6, 1),
++        speedKmh: preSpeedKmh * Math.max(0, 1 - t / 1.4),
++      };
++    case 'pothole':
++      // Sharp vertical spike, but the bike stays upright and keeps moving.
++      return { t, accelG: t < 0.2 ? 3.1 : 1.0, tiltDeg: 8, speedKmh: preSpeedKmh };
++    case 'phone_drop':
++      // Big shock and a tilted phone, but the rider keeps riding.
++      return { t, accelG: t < 0.2 ? 5.5 : 1.0, tiltDeg: 85, speedKmh: preSpeedKmh };
++  }
++}
++
++/** Scripted IMU samples from t = 0 up to and including `upToS`, every 0.1 s. */
++export function scenarioSamples(kind: ScenarioKind, preSpeedKmh: number, upToS: number): ImuSample[] {
++  const samples: ImuSample[] = [];
++  for (let i = 0; round3(i * SAMPLE_DT) <= upToS + 1e-9; i++) {
++    samples.push(sampleAt(kind, round3(i * SAMPLE_DT), preSpeedKmh));
++  }
++  return samples;
++}
++
++/**
++ * Returns the time (s) at which a crash is confirmed, or null.
++ * Rule: an impact in the last 3 s, AND bike tilted >= 60 deg AND speed <= 5 km/h,
++ * with the last two holding continuously for 0.5 s. One signal alone never triggers.
++ */
++export function detectCrash(samples: ImuSample[]): number | null {
++  const P = CRASH_PARAMS;
++  let lastImpact = -Infinity;
++  let downSince: number | null = null;
++  for (const s of samples) {
++    if (s.accelG >= P.impactG) lastImpact = s.t;
++    const down = s.tiltDeg >= P.tiltDeg && s.speedKmh <= P.stillKmh;
++    if (down) {
++      if (downSince === null) downSince = s.t;
++    } else {
++      downSince = null;
++    }
++    if (downSince !== null && s.t - downSince >= P.holdS - 1e-9 && s.t - lastImpact <= P.impactWindowS + 1e-9) {
++      return s.t;
++    }
++  }
++  return null;
++}
++
++export type CrashPhase =
++  | 'checking' // impact seen, still confirming the rider is down
++  | 'countdown' // crash confirmed, waiting for the rider to cancel
++  | 'cancelled' // rider cancelled during the countdown
++  | 'alert_sent' // countdown ran out, alert goes to the emergency contact
++  | 'detected_no_alert'; // crash confirmed but the rider has auto-alert switched off
++
++export interface CrashState {
++  phase: CrashPhase;
++  /** True once nothing more will change without a reset. */
++  terminal: boolean;
++  /** Seconds since impact when the crash was confirmed, or null while checking. */
++  detectedAt: number | null;
++  /** Seconds left before the alert, only meaningful in the countdown phase. */
++  secondsLeft: number | null;
++  peakG: number;
++  latest: ImuSample;
++}
++
++export interface CrashInput {
++  /** Seconds since the simulated impact. */
++  elapsed: number;
++  /** Rider speed at impact, km/h. */
++  preSpeedKmh: number;
++  /** Seconds since impact when the rider pressed cancel, or null. */
++  cancelledAt: number | null;
++  /** The rider's consent switch for the automatic alert. */
++  autoAlert: boolean;
++}
++
++export function crashStateAt(input: CrashInput): CrashState {
++  const P = CRASH_PARAMS;
++  const elapsed = Math.max(input.elapsed, 0);
++  const samples = scenarioSamples('crash', input.preSpeedKmh, elapsed);
++  const latest = samples[samples.length - 1];
++  const peakG = samples.reduce((m, s) => Math.max(m, s.accelG), 0);
++  const detectedAt = detectCrash(samples);
++
++  const base = { detectedAt, peakG, latest };
++
++  if (detectedAt === null) {
++    return { ...base, phase: 'checking', terminal: false, secondsLeft: null };
++  }
++  if (!input.autoAlert) {
++    return { ...base, phase: 'detected_no_alert', terminal: true, secondsLeft: null };
++  }
++
++  const alertAt = detectedAt + P.countdownS;
++  if (input.cancelledAt !== null && input.cancelledAt >= detectedAt && input.cancelledAt < alertAt) {
++    return { ...base, phase: 'cancelled', terminal: true, secondsLeft: null };
++  }
++  if (elapsed >= alertAt) {
++    return { ...base, phase: 'alert_sent', terminal: true, secondsLeft: 0 };
++  }
++  return { ...base, phase: 'countdown', terminal: false, secondsLeft: alertAt - elapsed };
++}

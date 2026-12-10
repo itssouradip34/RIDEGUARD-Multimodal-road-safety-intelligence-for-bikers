@@ -37,7 +37,7 @@ Six modules share one engine:
 | 3 | Curve advisor | Curve radius, lateral demand, a guide speed |
 | 4 | Crowdsourced hazards | Potholes, speed breakers, water, construction, from riders |
 | 5 | Pedestrian and heavy vehicle | Pedestrian crossing, unsafe overtake, lateral clearance |
-| 6 | Emergency | Breakdown type, nearby mechanics, SOS, location sharing (crash detection is planned, not built) |
+| 6 | Emergency | Simulated crash detection with a cancel countdown, breakdown type, nearby mechanics, SOS, location sharing |
 
 Key capabilities:
 
@@ -88,6 +88,16 @@ The model produces a fast car in the right rear lane and a truck that holds stat
 - **IMU** gives a vertical disturbance signature. A large, short bump at one place, found by many riders, points to a pothole or a speed breaker.
 - **GPS** gives the position, the route segment and the curve geometry. The IMU event gets a location only when the GPS sample is close in time.
 - **Head pose** from the phone tells the system when the rider looks in a mirror or down, so a warning can wait for a safer second.
+
+### Crash detection (Module 6)
+
+Logic lives in `src/engine/crash.ts` and is covered by `src/engine/__tests__/crash.test.ts`. The IMU data is scripted, not measured. A crash is confirmed only when all of these hold:
+
+- an impact of 4 g or more happened in the last 3 s,
+- the bike is tilted 60° or more from upright,
+- the speed is 5 km/h or less, and the last two hold for 0.5 s without a break.
+
+Then a 20 s countdown starts. The rider can cancel it. If the countdown ends, the simulated alert goes to one emergency contact. A switch turns the automatic alert off. The scripted pothole and dropped-phone cases do not trigger it, and tests check this. All four thresholds and the countdown length are prototype values, not validated crash-detection coefficients. Use the **Simulate crash** button in the Emergency panel to run it.
 
 ### Risk engine
 
