@@ -73,6 +73,21 @@ export interface CurveState {
   zone: string;
 }
 
+export type DeliveryMode =
+  | 'none' // no active alert
+  | 'audio_visual' // rider is looking at the road
+  | 'deferred' // held back while the rider looks away
+  | 'audio' // low-level alert delivered by audio after the hold ran out
+  | 'haptic_audio'; // rider looks away and the alert is urgent or overdue
+
+export interface Delivery {
+  mode: DeliveryMode;
+  /** One sentence for the UI that says why this channel was chosen. */
+  reason: string;
+  /** Seconds left in the hold, only for the deferred mode. */
+  holdLeftS: number | null;
+}
+
 export interface SimState {
   time: number;
   environment: Environment;
@@ -81,4 +96,8 @@ export interface SimState {
   topRisk: RiskItem | null;
   curve: CurveState | null;
   phase: string;
+  /** Seconds the rider has been looking away from the road, 0 when looking ahead. */
+  lookAwayS: number;
+  /** How the top alert is delivered, after head-pose gating. */
+  delivery: Delivery;
 }

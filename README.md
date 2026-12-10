@@ -99,6 +99,19 @@ Logic lives in `src/engine/crash.ts` and is covered by `src/engine/__tests__/cra
 
 Then a 20 s countdown starts. The rider can cancel it. If the countdown ends, the simulated alert goes to one emergency contact. A switch turns the automatic alert off. The scripted pothole and dropped-phone cases do not trigger it, and tests check this. All four thresholds and the countdown length are prototype values, not validated crash-detection coefficients. Use the **Simulate crash** button in the Emergency panel to run it.
 
+### Head-pose gating
+
+Logic lives in `src/engine/delivery.ts` and is covered by `src/engine/__tests__/delivery.test.ts`. The head pose is scripted in `simulation.ts`, not measured. Gating changes how an alert is delivered. It never changes the risk score or the level.
+
+| Rider looks at | Alert level | Delivery |
+| -------------- | ----------- | -------- |
+| The road | any | Audio and visual |
+| A mirror or down | L3 Critical | Haptic and audio at once, never delayed |
+| A mirror or down | L2 Warning | Held up to 1 s, then haptic and audio |
+| A mirror or down | L0 or L1 | Held up to 3 s, then audio only |
+
+The hold times are prototype values, not validated. The Vision panel shows the current channel and the time left in a hold.
+
 ### Risk engine
 
 Every detection gets one score:

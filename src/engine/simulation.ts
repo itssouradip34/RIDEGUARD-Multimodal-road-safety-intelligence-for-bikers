@@ -1,6 +1,7 @@
 import { HAZARDS, confidenceOf, isWarnable } from './hazards';
 import type { Hazard } from './hazards';
 import { buildRadarTargets, curveSafeSpeed, lateralAcceleration, lateralLimitFor } from './radar';
+import { decideDelivery } from './delivery';
 import { computeRisk, clamp } from './risk';
 import type { CurveState, Detection, Environment, HeadPose, SimState } from './types';
 
@@ -42,13 +43,27 @@ function warnableHazard(hazards: Hazard[], id: string): Hazard | null {
   return hazard && isWarnable(hazard) ? hazard : null;
 }
 
+/** Scripted gaze-away windows: the rider glances at a mirror or down. Prototype data. */
+const POSE_WINDOWS: Array<{ from: number; to: number; pose: HeadPose }> = [
+  { from: 26, to: 27.5, pose: 'left_mirror' },
+  { from: 38, to: 39.5, pose: 'right_mirror' },
+  { from: 57, to: 58.5, pose: 'left_mirror' },
+  { from: 81, to: 82.5, pose: 'right_mirror' },
+  { from: 104, to: 105, pose: 'down' },
+];
+
+function poseWindowAt(t: number) {
+  return POSE_WINDOWS.find((w) => between(t, w.from, w.to)) ?? null;
+}
+
 function headPoseAt(t: number): HeadPose {
-  if (between(t, 26, 27.5)) return 'left_mirror';
-  if (between(t, 38, 39.5)) return 'right_mirror';
-  if (between(t, 57, 58.5)) return 'left_mirror';
-  if (between(t, 81, 82.5)) return 'right_mirror';
-  if (between(t, 104, 105)) return 'down';
-  return 'road';
+  return poseWindowAt(t)?.pose ?? 'road';
+}
+
+/** Seconds since the current glance away started, or 0 when looking at the road. */
+function lookAwaySecondsAt(t: number): number {
+  const w = poseWindowAt(t);
+  return w ? t - w.from : 0;
 }
 
 export function environmentAt(t: number): Environment {
@@ -246,13 +261,18 @@ export function simulate(time: number, hazards: Hazard[] = HAZARDS): SimState {
     .map((d) => computeRisk(d, environment))
     .sort((a, b) => b.score - a.score);
 
+  const topRisk = risks[0] ?? null;
+  const lookAwayS = lookAwaySecondsAt(t);
+
   return {
     time: t,
     environment,
     detections,
     risks,
-    topRisk: risks[0] ?? null,
+    topRisk,
     curve,
     phase: phaseAt(t),
+    lookAwayS,
+    delivery: decideDelivery(topRisk, environment.headPose, lookAwayS),
   };
 }

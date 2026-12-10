@@ -89,7 +89,7 @@ export function RiderView({ sim, selected, onSelect }: { sim: SimState; selected
         <div className="flex w-full flex-col gap-2 text-xs">
           <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">Head pose (MediaPipe)</span>
+              <span className="text-slate-400">Head pose (simulated)</span>
               <span className={env.headPose === 'road' ? 'text-slate-200' : 'text-amber-400'}>{POSE_LABEL[env.headPose]}</span>
             </div>
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -101,7 +101,7 @@ export function RiderView({ sim, selected, onSelect }: { sim: SimState; selected
             <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
               {env.headPose === 'road'
                 ? 'Attention on the forward scene. Visual warnings can rely on the camera.'
-                : 'Gaze is off the forward scene. Switch the warning to audio and haptic only.'}
+                : `Gaze is off the road for ${sim.lookAwayS.toFixed(1)} s. ${sim.delivery.reason}`}
             </p>
           </div>
 

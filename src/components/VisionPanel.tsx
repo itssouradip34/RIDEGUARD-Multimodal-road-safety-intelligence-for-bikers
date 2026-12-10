@@ -1,6 +1,7 @@
 import type { Detection, RiskItem, SimState } from '../engine/types';
 import { LEVEL_COLOR } from '../engine/risk';
 import { Card, Pill } from './Card';
+import { DELIVERY_LABEL } from '../engine/delivery';
 
 const FRONT_W = 320;
 const FRONT_H = 180;
@@ -106,7 +107,8 @@ export function VisionPanel({ sim, selected }: { sim: SimState; selected: RiskIt
       <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
         <div className="rounded border border-slate-800 bg-slate-950 px-2 py-1.5">
           <div className="text-[9px] uppercase tracking-wider text-slate-500">Warning channel</div>
-          <div className="text-slate-200">{sim.environment.headPose === 'road' ? 'Audio + visual' : 'Audio + haptic'}</div>
+          <div className="text-slate-200">{DELIVERY_LABEL[sim.delivery.mode]}
+            {sim.delivery.holdLeftS !== null ? ` · ${sim.delivery.holdLeftS.toFixed(1)} s` : ''}</div>
         </div>
         <div className="rounded border border-slate-800 bg-slate-950 px-2 py-1.5">
           <div className="text-[9px] uppercase tracking-wider text-slate-500">Crossing prediction</div>
