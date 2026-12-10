@@ -1,0 +1,62 @@
+@import 'tailwindcss';
+@import 'leaflet/dist/leaflet.css';
+
+/* Neutral grey palette. Replaces Tailwind's blue-tinted slate everywhere. */
+@theme {
+  --color-slate-950: #0a0c0f;
+  --color-slate-900: #101318;
+  --color-slate-800: #232830;
+  --color-slate-700: #333a45;
+  --color-slate-600: #4b5462;
+  --color-slate-500: #6b7482;
+  --color-slate-400: #8b94a3;
+  --color-slate-300: #b8c0cc;
+  --color-slate-200: #d8dee6;
+  --color-slate-100: #eef2f6;
+  --color-cyan-400: #9aa4b2;
+  --color-cyan-300: #c3cad6;
+  --color-violet-400: #9aa4b2;
+  --color-violet-300: #b8c0cc;
+  --color-emerald-400: #9fb8a6;
+  --color-emerald-300: #b6c9bb;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #0a0c0f;
+  color: #dfe4ea;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.leaflet-container {
+  background: #0d1116;
+  font-family: inherit;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #101318;
+  color: #dfe4ea;
+  border: 1px solid #232830;
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b323c;
+  border-radius: 999px;
+}

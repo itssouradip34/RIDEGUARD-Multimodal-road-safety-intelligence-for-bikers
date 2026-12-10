@@ -1,0 +1,328 @@
+# RIDERGUARD
+### Multimodal Two-Wheeler and Pedestrian Safety Platform
+
+RIDERGUARD is a safety dashboard for motorbikes and scooters. It reads several sensor signals at the same time, puts them into one risk model, and gives the rider one short warning at the right moment.
+
+> **Prototype status.** This is a working front-end prototype. All sensors are simulated by a scripted data stream. There is no camera, radar or phone hardware attached, and there is no back-end service yet. All weights and speed values are prototype values. They are **not** validated safety coefficients.
+
+---
+
+## 1. Theme and Problem
+
+Two-wheeler riders in Indian cities face three problems:
+
+- **Blind spots.** A car or truck comes from behind, or sits in the left rear quarter. Mirrors do not cover it.
+- **Late warnings.** A rider sees a pedestrian, a pothole or a curve late, when there is no time left to act.
+- **No shared road memory.** The same pothole, waterlogged patch or bad curve injures many riders. Each rider learns it alone.
+
+Target users:
+
+- Riders on daily commutes in dense traffic.
+- Riders at night and in fog or rain, when vision and confidence are low.
+- Fleet and delivery riders who need a record of risk on a route.
+- Road-safety teams who need confirmed hazard locations.
+
+The problem is not a lack of alerts. The problem is too many alerts, at the wrong time, with no order. RIDERGUARD solves the ordering.
+
+---
+
+## 2. Solution Overview
+
+Six modules share one engine:
+
+| # | Module | What it watches |
+|---|--------|-----------------|
+| 1 | Helmet-mounted perception | Front and rear camera frames, rider speed, light level |
+| 2 | Rear radar | Vehicles that close from behind, with time to collision |
+| 3 | Curve advisor | Curve radius, lateral demand, a guide speed |
+| 4 | Crowdsourced hazards | Potholes, speed breakers, water, construction, from riders |
+| 5 | Pedestrian and heavy vehicle | Pedestrian crossing, unsafe overtake, lateral clearance |
+| 6 | Emergency | Crash detect, countdown, alert to a contact |
+
+Key capabilities:
+
+- **One risk score.** Every object gets one number from 0 to 100 and one of four levels.
+- **Time to collision.** The system measures urgency in seconds, not in distance alone.
+- **Hazard confidence.** A hazard is not "true" or "false". It has evidence and a confidence value.
+- **Clean display.** One neutral dark theme. Colour shows risk level only.
+
+---
+
+## 3. How It Works
+
+### System architecture
+
+```
+ sensors (simulated)          engine                      display
+ ┌────────────────┐   ┌──────────────────────┐   ┌────────────────────┐
+ │ camera frames  │   │ simulation.ts        │   │ RiderView          │
+ │ rear radar     │──▶│  → detections        │──▶│ VisionPanel        │
+ │ phone IMU/GPS  │   │  → risk.ts           │   │ RadarPanel         │
+ │ rider network  │   │  → hazards.ts        │   │ CurvePanel         │
+ └────────────────┘   └──────────────────────┘   │ HazardMap/Board    │
+                                                 │ AlertList          │
+                                                 │ EmergencyPanel     │
+                                                 └────────────────────┘
+```
+
+The engine is pure TypeScript with no UI code. `simulate(t)` takes a time value and returns the full state: environment, detections, risks, curve and phase. The UI only draws this state. Any sensor source can replace the simulator later without a change to the display.
+
+### Computer vision
+
+Each camera frame becomes a detection with a label, a bearing, a distance, a confidence value and a sensor list. The vision path also gives:
+
+- **Head-pose estimate** for a pedestrian, used to predict a crossing.
+- **Lane-narrowing check** for barricades and construction.
+- **Reflection pattern** for standing water.
+
+Confidence falls when fog, rain or darkness is high. A night detection at 0.86 confidence drops to about 0.45 in fog.
+
+### Radar simulation
+
+The rear radar reports two values only: range and radial relative speed. The absolute speed of the vehicle behind is the rider speed plus the relative speed. Time to collision is `distance / relative speed`. A target with a relative speed of 0.1 m/s or less is not closing, so it gets no time to collision.
+
+The model produces a fast car in the right rear lane and a truck that holds station on the left.
+
+### Phone IMU and GPS
+
+- **IMU** gives a vertical disturbance signature. A large, short bump at one place, found by many riders, points to a pothole or a speed breaker.
+- **GPS** gives the position, the route segment and the curve geometry. The IMU event gets a location only when the GPS sample is close in time.
+- **Head pose** from the phone tells the system when the rider looks in a mirror or down, so a warning can wait for a safer second.
+
+### Risk engine
+
+Every detection gets one score:
+
+```
+R = 100 × (w1·P + w2·S + w3·U + w4·V)
+
+w1 = 0.35   P = probability that the conflict happens   (0..1)
+w2 = 0.30   S = severity if it happens                  (0..1)
+w3 = 0.25   U = urgency from time to collision          (0..1)
+w4 = 0.10   V = visibility uncertainty                  (0..1)
+```
+
+Urgency rises as time to collision falls: `U = 1 / (1 + ttc / 2)`, capped at 1.
+
+Levels:
+
+| Score | Level | Name |
+|-------|-------|------|
+| 0–24 | L0 | Informational |
+| 25–49 | L1 | Caution |
+| 50–74 | L2 | Warning |
+| 75–100 | L3 | Critical |
+
+The list is sorted by score, so the highest risk is always first.
+
+### Hazard verification
+
+A hazard confidence value comes from evidence, not from report count alone:
+
+| Evidence | Weight |
+|----------|--------|
+| Independent second rider | 30 |
+| IMU signature | 20 |
+| GPS match | 20 |
+| Camera check | 20 |
+| Report younger than 30 min | 10 |
+
+The total is capped at 100. Old reports lose value: an age over 30 minutes applies a 0.8 factor, and over 90 minutes a 0.6 factor.
+
+Status rules:
+
+- 85 and above: **High confidence**. Warn riders at 300 m.
+- 55 to 84: **Under verification**. Warn and ask the next rider to confirm.
+- Below 55: **Active**. Collect evidence. No distance warning.
+- Stale but strong evidence: **Needs review**.
+- Two riders confirm a repair: **Resolved**.
+
+This stops a single false report from sending every rider around one pothole.
+
+---
+
+## 4. Setup and Run
+
+### Prerequisites
+
+- Node.js 18 or newer, and npm.
+- An internet connection for the map tiles (OpenStreetMap).
+
+### Installation
+
+```bash
+git clone https://github.com/itssouradip34/RIDEGUARD-Multimodal-road-safety-intelligence-for-bikers.git
+cd RIDEGUARD-Multimodal-road-safety-intelligence-for-bikers
+npm install
+```
+
+### Frontend startup
+
+```bash
+npm run dev
+```
+
+Open `http://127.0.0.1:5173/`.
+
+Production build:
+
+```bash
+npm run build
+npm run preview
+```
+
+### Backend startup
+
+There is no back-end service in this prototype. The sensor stream in `src/engine/simulation.ts` replaces it.
+
+Next step for a full build:
+
+1. A FastAPI service that runs the vision model on frames.
+2. A radar driver that sends range and relative speed.
+3. A phone app that sends IMU and GPS samples.
+
+These services will post JSON that matches the types in `src/engine/types.ts`.
+
+### Demo scenario execution
+
+The demo runs by itself in a 120-second loop. Press **Pause** and **Play** in the header to control it.
+
+| Time (s) | Phase | What to look at |
+|----------|-------|-----------------|
+| 0–18 | Cruise, rear radar watch | Module 2 panel, closing car from the right rear |
+| 18–34 | School zone, pedestrian crossing | VisionPanel pedestrian box and time to collision |
+| 34–52 | Night curve, low visibility | CurvePanel guide speed, falls in fog |
+| 52–70 | Heavy vehicle overtake | Lateral clearance, blind-spot flag, radar truck |
+| 70–90 | Hazard verification zone | HazardBoard: verify and repair a hazard |
+| 90–120 | Open road, low load | Trend chart, risk returns to a low level |
+
+---
+
+## 5. Data
+
+### Dataset names and sources
+
+This prototype uses **no real dataset**. All detections, positions and hazard reports are synthetic and are written by hand in `src/engine/simulation.ts` and `src/engine/hazards.ts`.
+
+For a later version, these datasets are planned:
+
+| Purpose | Dataset | Source |
+|---------|---------|--------|
+| Object detection | COCO (person, bicycle, car, truck, bus) | cocodataset.org |
+| Indian road scenes | IDD — India Driving Dataset | idd.insaan.iiit.ac.in |
+| Rider helmets and two-wheelers | A two-wheeler and helmet dataset | to be selected |
+| Road damage | RDD2022 — Road Damage Dataset | crowdfunding.cvlibs.net |
+
+### Licences
+
+- IDD is released for non-commercial research use.
+- COCO images come from Flickr under Creative Commons licences; the annotations are CC BY 4.0.
+- RDD2022 is released for research use.
+- Check every licence before you ship a model trained on these sets.
+
+### Model weights
+
+No model weights are included. The camera panel draws detection boxes from the simulator, not from a model file. A later version will use a YOLO-family detector, exported to ONNX for on-phone inference.
+
+### Sample data
+
+- The demo route: 16 points around Bengaluru (12.97 N, 77.59 E).
+- The demo hazards: 9 seeded entries with evidence, age and status.
+- The demo radar targets: 2 scripted tracks.
+
+### Privacy and data handling
+
+- No personal data is collected in this prototype. No frames leave the browser.
+- A real build must keep camera frames on the device. Send only detection counts and hazard positions.
+- Hazard reports must drop rider identity. Keep a random per-device ID for "independent rider" checks, and rotate it.
+- GPS tracks are sensitive. Store a coarse point (about 20 m) for a hazard, not a full ride trace.
+- Emergency contacts and the crash alert need clear consent, and a visible off switch.
+
+---
+
+## 6. Results
+
+**No measured results yet.** This prototype has no model, no hardware and no test set, so this section holds no numbers. It lists what was built and what must be measured.
+
+### Detection performance
+
+Not measured. The camera panel shows simulated detections only. Planned test: precision and recall per class on IDD, with a mAP at 0.5 threshold, split by day and night.
+
+### TTC test results
+
+The time-to-collision formula was checked by hand on the scripted radar tracks:
+
+- 12 m gap, 8.4 m/s closing → 1.4 s.
+- 26 m gap, 3.2 m/s closing → 8.1 s.
+- 1 m gap, 0.1 m/s closing → no conflict.
+
+A unit test set for these cases is a next step. The model is a straight-line estimate and does not correct for a curve or for a change in the closing rate.
+
+### Hazard detection performance
+
+Not measured. Planned test: false-positive rate per 100 km, and time from first report to "High confidence", on a labelled set of confirmed hazards.
+
+### Warning prioritisation tests
+
+Checked in the demo script by hand. In each phase, the highest score belongs to the correct object: the closing car, then the child at the crossing, then the curve, then the overtaking truck. The ordering uses the score, not the distance. This was observed in the running app, not in an automated test.
+
+### Failure cases and limitations
+
+- **Simulated input.** All sensors are scripted. The app cannot show a real sensor fault.
+- **Unvalidated weights.** `w1..w4` and the evidence weights are reasonable guesses. They need tuning against real rides.
+- **Curve guide speed is a guide.** It comes from `v = sqrt(a_c · R)` with `a_c` at 3.0 m/s² dry and 2.1 m/s² wet or foggy. It ignores banking, load, tyre state and surface.
+- **Straight-line TTC.** No curve correction. A target that turns can show the wrong time.
+- **Night and fog.** Confidence falls, so the score falls too. A real danger in fog can look less urgent than a small danger in daylight.
+- **No rider adaptation.** A new rider and an experienced rider get the same thresholds.
+- **Map dependency.** The hazard map needs internet for tiles.
+- **Phone load.** Not tested on real phones. Thermal and battery cost are unknown.
+
+---
+
+## 7. Demo and Pitch Links
+
+- **120-second demo video:** [add link]
+- **Pitch deck:** [add link]
+- **Screenshots:** `preview-shot.png` in the repository root. It shows the full dashboard at 1440 × 1000.
+- **Diagram:** `mermaid-diagram.png` shows the system flow.
+
+---
+
+## 8. Team and Licence
+
+### Team members
+
+- [Add name] — project lead, risk engine, curve advisor
+- [Add name] — vision module, pedestrian and heavy vehicle
+- [Add name] — hazard verification, map and data
+- [Add name] — UI, demo and field testing
+
+### Individual contributions
+
+| Area | Files | Owner |
+|------|-------|-------|
+| Risk engine | `src/engine/risk.ts`, `src/engine/types.ts` | [add] |
+| Radar and curve | `src/engine/radar.ts` | [add] |
+| Simulation script | `src/engine/simulation.ts` | [add] |
+| Hazard engine and seed data | `src/engine/hazards.ts` | [add] |
+| Dashboard layout | `src/App.tsx`, `src/components/` | [add] |
+
+### Third-party dependencies
+
+| Package | Use | Licence |
+|---------|-----|---------|
+| React, React DOM | UI | MIT |
+| Vite | build and dev server | MIT |
+| TypeScript | types | Apache-2.0 |
+| Tailwind CSS | styling | MIT |
+| Leaflet, React Leaflet | hazard map | BSD-2-Clause |
+| Recharts | trend chart | MIT |
+| OpenStreetMap tiles | map data | ODbL |
+
+### Project licence
+
+MIT. Add a `LICENSE` file with the MIT text before you make the repository public.
+
+---
+
+**Disclaimer.** RIDERGUARD is a research prototype. It is not a safety device. Do not rely on it to decide when to brake or how fast to take a curve.
