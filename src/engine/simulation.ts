@@ -1,4 +1,6 @@
-import { buildRadarTargets, curveSafeSpeed, lateralAcceleration } from './radar';
+import { HAZARDS, confidenceOf, isWarnable } from './hazards';
+import type { Hazard } from './hazards';
+import { buildRadarTargets, curveSafeSpeed, lateralAcceleration, lateralLimitFor } from './radar';
 import { computeRisk, clamp } from './risk';
 import type { CurveState, Detection, Environment, HeadPose, SimState } from './types';
 
@@ -34,6 +36,12 @@ function withTtc(distance: number, closing: number): number | null {
   return Math.max(distance, 0) / closing;
 }
 
+/** The hazard with this id, but only while riders should still be warned about it. */
+function warnableHazard(hazards: Hazard[], id: string): Hazard | null {
+  const hazard = hazards.find((h) => h.id === id);
+  return hazard && isWarnable(hazard) ? hazard : null;
+}
+
 function headPoseAt(t: number): HeadPose {
   if (between(t, 26, 27.5)) return 'left_mirror';
   if (between(t, 38, 39.5)) return 'right_mirror';
@@ -46,7 +54,8 @@ function headPoseAt(t: number): HeadPose {
 export function environmentAt(t: number): Environment {
   const night = between(t, 30, 56);
   const fog = night ? 0.25 + 0.4 * gauss(t, 44, 8) : 0.08 + 0.12 * gauss(t, 10, 12);
-  const rain = between(t, 68, 86) ? 0.45 : 0.05;
+  // Light drizzle on the night curve (wet road), heavier rain in the hazard zone.
+  const rain = between(t, 34, 54) ? 0.4 : between(t, 68, 86) ? 0.45 : 0.05;
   return {
     riderSpeed: 44 + 7 * Math.sin(t / 9) + (between(t, 90, 120) ? 6 : 0),
     fog: clamp(fog),
@@ -60,7 +69,7 @@ function phaseAt(t: number): string {
   return PHASES.find((p) => t >= p.from && t < p.to)?.label ?? PHASES[0].label;
 }
 
-function detectionsAt(t: number, env: Environment): { detections: Detection[]; curve: CurveState | null } {
+function detectionsAt(t: number, env: Environment, hazards: Hazard[]): { detections: Detection[]; curve: CurveState | null } {
   const detections: Detection[] = [];
   const speedMs = Math.max(env.riderSpeed, 1) / 3.6;
   let curve: CurveState | null = null;
@@ -103,14 +112,16 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
       probability: clamp(crossing * (1 - k * 0.35)),
       confidence: clamp(0.86 - 0.35 * env.fog),
       sources: ['camera', 'network'],
-      detail: 'Vision track with ByteTrack ID 17 · crossing path predicted from head pose',
+      detail: 'Simulated vision track · crossing likelihood is scripted for the demo',
     });
   }
 
   // --- Module 4: network pothole -------------------------------------------
-  if (between(t, 14, 31)) {
+  const pothole = warnableHazard(hazards, 'H-1042');
+  if (pothole && between(t, 14, 31)) {
     const k = progress(t, 14, 31);
     const distance = lerp(58, 3, k);
+    const confidence = confidenceOf(pothole) / 100;
     detections.push({
       id: 'pothole-H1042',
       kind: 'pothole',
@@ -121,10 +132,10 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
       ttc: distance / speedMs,
       module: 4,
       severity: 0.5,
-      probability: 0.72,
-      confidence: 0.7,
+      probability: clamp(0.35 + 0.5 * confidence),
+      confidence,
       sources: ['camera', 'imu', 'gps', 'network'],
-      detail: '2 rider reports · IMU signature matched · camera check pending',
+      detail: `${pothole.reports} rider reports · hazard confidence ${(confidence * 100).toFixed(0)}/100`,
     });
   }
 
@@ -133,7 +144,7 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
     const k = progress(t, 34, 54);
     const distance = lerp(180, 0, k);
     const radius = 48;
-    const lateralLimit = env.rain > 0.3 || env.fog > 0.35 ? 2.1 : 3.0;
+    const lateralLimit = lateralLimitFor(env.rain);
     const recommended = curveSafeSpeed(radius, lateralLimit);
     const lat = lateralAcceleration(env.riderSpeed, radius);
     const overSpeed = clamp((lat - lateralLimit) / 3);
@@ -185,10 +196,12 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
   }
 
   // --- Module 4: construction / waterlogging --------------------------------
+  const construction = warnableHazard(hazards, 'H-1024');
+  const water = warnableHazard(hazards, 'H-1028');
   if (between(t, 70, 92)) {
     const k = progress(t, 70, 92);
     const distance = lerp(120, 4, k);
-    detections.push({
+    if (construction) detections.push({
       id: 'construction-1',
       kind: 'construction',
       label: 'Lane narrowing, metro works',
@@ -199,11 +212,11 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
       module: 4,
       severity: 0.55,
       probability: clamp(0.3 + 0.45 * k),
-      confidence: 0.88,
+      confidence: confidenceOf(construction) / 100,
       sources: ['camera', 'gps', 'network'],
-      detail: 'Barricade detection · H-1024 confidence high · lane shift right',
+      detail: `Barricade detection · H-1024 confidence ${confidenceOf(construction)}/100 · lane shift right`,
     });
-    if (env.rain > 0.3) {
+    if (water && env.rain > 0.3) {
       detections.push({
         id: 'water-1',
         kind: 'waterlogging',
@@ -215,9 +228,9 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
         module: 4,
         severity: 0.6,
         probability: 0.42,
-        confidence: 0.74,
+        confidence: confidenceOf(water) / 100,
         sources: ['camera', 'gps', 'network'],
-        detail: 'Reflection pattern in camera frame · grip estimate reduced 20%',
+        detail: `Reflection pattern in camera frame · hazard confidence ${confidenceOf(water)}/100 · grip estimate reduced 20%`,
       });
     }
   }
@@ -225,10 +238,10 @@ function detectionsAt(t: number, env: Environment): { detections: Detection[]; c
   return { detections, curve };
 }
 
-export function simulate(time: number): SimState {
+export function simulate(time: number, hazards: Hazard[] = HAZARDS): SimState {
   const t = ((time % LOOP_SECONDS) + LOOP_SECONDS) % LOOP_SECONDS;
   const environment = environmentAt(t);
-  const { detections, curve } = detectionsAt(t, environment);
+  const { detections, curve } = detectionsAt(t, environment, hazards);
   const risks = detections
     .map((d) => computeRisk(d, environment))
     .sort((a, b) => b.score - a.score);

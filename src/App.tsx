@@ -9,7 +9,7 @@ import { RiderView } from './components/RiderView';
 import { TrendChart } from './components/TrendChart';
 import { VisionPanel } from './components/VisionPanel';
 import type { TrendPoint } from './components/TrendChart';
-import { HAZARDS, ROUTE } from './engine/hazards';
+import { HAZARDS, ROUTE, statusOf } from './engine/hazards';
 import type { Hazard } from './engine/hazards';
 import { LEVEL_COLOR, LEVEL_NAME } from './engine/risk';
 import { LOOP_SECONDS, simulate } from './engine/simulation';
@@ -34,12 +34,12 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [running]);
 
-  const sim = useMemo(() => simulate(clock), [clock]);
+  const sim = useMemo(() => simulate(clock, hazards), [clock, hazards]);
 
   const history = useMemo<TrendPoint[]>(() => {
     const points: TrendPoint[] = [];
     for (let back = 60; back >= 0; back -= 5) {
-      const s = simulate(clock - back);
+      const s = simulate(clock - back, hazards);
       points.push({
         t: -back,
         risk: Math.round(s.topRisk?.score ?? 0),
@@ -47,7 +47,7 @@ export default function App() {
       });
     }
     return points;
-  }, [clock]);
+  }, [clock, hazards]);
 
   const selected = sim.risks.find((r) => r.detection.id === selectedId) ?? sim.topRisk;
   const topLevel = sim.topRisk?.level ?? 0;
@@ -58,7 +58,7 @@ export default function App() {
   );
   const riderPosition = ROUTE[routeIndex];
 
-  const activeHazards = hazards.filter((h) => h.status !== 'resolved').length;
+  const activeHazards = hazards.filter((h) => statusOf(h) !== 'resolved').length;
 
   return (
     <div className="min-h-screen bg-slate-950 pb-10">
@@ -125,7 +125,7 @@ export default function App() {
           <HazardMap hazards={hazards} riderPosition={riderPosition} time={sim.time} />
         </div>
         <div className="lg:col-span-5">
-          <HazardBoard onHazards={setHazards} />
+          <HazardBoard hazards={hazards} onHazards={setHazards} />
         </div>
 
         <div className="lg:col-span-7">

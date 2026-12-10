@@ -11,6 +11,18 @@ export const WEIGHTS = {
   uncertainty: 0.1,
 };
 
+/**
+ * Escalation rule. A weighted sum alone can never reach the critical band for a
+ * short-range conflict, so a close, severe and likely conflict is lifted to a
+ * floor score. Prototype values, not validated.
+ */
+export const ESCALATION = {
+  maxTtc: 2, // seconds
+  minSeverity: 0.7,
+  minProbability: 0.4,
+  floorScore: 80,
+};
+
 export const LEVEL_NAME: Record<AlertLevel, string> = {
   0: 'Informational',
   1: 'Caution',
@@ -54,12 +66,15 @@ export function computeRisk(detection: Detection, env: Environment): RiskItem {
   const u = urgencyFromTtc(detection.ttc);
   const v = visibilityUncertainty(env, detection);
 
-  const score =
+  const base =
     100 *
     (WEIGHTS.probability * p +
       WEIGHTS.severity * s +
       WEIGHTS.urgency * u +
       WEIGHTS.uncertainty * v);
+
+  const escalated = shouldEscalate(detection, p, s);
+  const score = escalated ? Math.max(base, ESCALATION.floorScore) : base;
 
   return {
     detection,
@@ -69,8 +84,18 @@ export function computeRisk(detection: Detection, env: Environment): RiskItem {
     v,
     score,
     level: levelFromScore(score),
+    escalated,
     warning: buildWarning(detection, score),
   };
+}
+
+export function shouldEscalate(detection: Detection, p: number, s: number): boolean {
+  return (
+    detection.ttc !== null &&
+    detection.ttc <= ESCALATION.maxTtc &&
+    s >= ESCALATION.minSeverity &&
+    p >= ESCALATION.minProbability
+  );
 }
 
 export function levelFromScore(score: number): AlertLevel {

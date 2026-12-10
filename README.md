@@ -37,7 +37,7 @@ Six modules share one engine:
 | 3 | Curve advisor | Curve radius, lateral demand, a guide speed |
 | 4 | Crowdsourced hazards | Potholes, speed breakers, water, construction, from riders |
 | 5 | Pedestrian and heavy vehicle | Pedestrian crossing, unsafe overtake, lateral clearance |
-| 6 | Emergency | Crash detect, countdown, alert to a contact |
+| 6 | Emergency | Breakdown type, nearby mechanics, SOS, location sharing (crash detection is planned, not built) |
 
 Key capabilities:
 
@@ -81,7 +81,7 @@ Confidence falls when fog, rain or darkness is high. A night detection at 0.86 c
 
 The rear radar reports two values only: range and radial relative speed. The absolute speed of the vehicle behind is the rider speed plus the relative speed. Time to collision is `distance / relative speed`. A target with a relative speed of 0.1 m/s or less is not closing, so it gets no time to collision.
 
-The model produces a fast car in the right rear lane and a truck that holds station on the left.
+The model produces a fast car in the right rear lane and a truck that holds station on the left. Each track is defined by its closing speed, and the gap is the distance not yet closed, so range and closing speed always agree. The car reaches 12 m at 8.4 m/s, which is a 1.4 s time to collision.
 
 ### Phone IMU and GPS
 
@@ -113,29 +113,35 @@ Levels:
 | 50–74 | L2 | Warning |
 | 75–100 | L3 | Critical |
 
+**Escalation rule.** A weighted sum alone cannot reach the critical band for a short-range conflict. If time to collision is 2 s or less, severity is at least 0.7 and probability is at least 0.4, the score is raised to at least 80 (L3). This is a prototype rule, not a validated one.
+
 The list is sorted by score, so the highest risk is always first.
 
 ### Hazard verification
 
-A hazard confidence value comes from evidence, not from report count alone:
+A hazard confidence value comes from evidence, not from report count alone. Each hazard type counts only the evidence it can produce (a waterlogged lane gives no IMU signature), and every table adds up to 100.
 
-| Evidence | Weight |
-|----------|--------|
+| Evidence (pothole, speed breaker, obstruction) | Weight |
+| --- | --- |
 | Independent second rider | 30 |
 | IMU signature | 20 |
 | GPS match | 20 |
 | Camera check | 20 |
 | Report younger than 30 min | 10 |
 
-The total is capped at 100. Old reports lose value: an age over 30 minutes applies a 0.8 factor, and over 90 minutes a 0.6 factor.
+Waterlogging, construction and poor illumination replace the IMU weight with a larger rider and camera weight. Curves and accident stretches are persistent features, so they use GPS, rider and camera only and never expire. The weights are illustrative, not validated. The recency bonus comes from the report age, so it is never counted twice.
 
 Status rules:
 
-- 85 and above: **High confidence**. Warn riders at 300 m.
-- 55 to 84: **Under verification**. Warn and ask the next rider to confirm.
+- 85 and above, with at least 3 reports: **High confidence**. Warn riders at 300 m.
+- 55 to 84 (or 85 and above with fewer than 3 reports): **Under verification**. Warn and ask the next rider to confirm.
 - Below 55: **Active**. Collect evidence. No distance warning.
-- Stale but strong evidence: **Needs review**.
-- Two riders confirm a repair: **Resolved**.
+- No report for 60 minutes (non-persistent hazards): **Needs review**.
+- First rider reports a repair: **Repair pending**. The warning stays.
+- Second independent rider reports the repair: **Resolved**.
+- A new rider confirmation cancels a pending repair.
+
+Hazard state feeds the alert queue. A resolved hazard leaves the queue, and the confidence shown on a pothole, construction or waterlogging alert is the hazard's live confidence.
 
 This stops a single false report from sending every rider around one pothole.
 
@@ -182,6 +188,16 @@ Next step for a full build:
 3. A phone app that sends IMU and GPS samples.
 
 These services will post JSON that matches the types in `src/engine/types.ts`.
+
+### Tests and checks
+
+```
+npm test          # unit tests (Vitest)
+npm run typecheck # TypeScript
+npm run build     # production build
+```
+
+The same checks run on every push through `.github/workflows/ci.yml`.
 
 ### Demo scenario execution
 
@@ -250,13 +266,14 @@ Not measured. The camera panel shows simulated detections only. Planned test: pr
 
 ### TTC test results
 
-The time-to-collision formula was checked by hand on the scripted radar tracks:
+The time-to-collision formula is covered by automated tests (`src/engine/__tests__/radar.test.ts`):
 
 - 12 m gap, 8.4 m/s closing → 1.4 s.
 - 26 m gap, 3.2 m/s closing → 8.1 s.
+- 30 m gap, 8.33 m/s closing → 3.6 s.
 - 1 m gap, 0.1 m/s closing → no conflict.
 
-A unit test set for these cases is a next step. The model is a straight-line estimate and does not correct for a curve or for a change in the closing rate.
+The simulated car track reaches exactly the 12 m / 8.4 m/s case. The model is a straight-line estimate and does not correct for a curve or for a change in the closing rate.
 
 ### Hazard detection performance
 
@@ -264,13 +281,13 @@ Not measured. Planned test: false-positive rate per 100 km, and time from first 
 
 ### Warning prioritisation tests
 
-Checked in the demo script by hand. In each phase, the highest score belongs to the correct object: the closing car, then the child at the crossing, then the curve, then the overtaking truck. The ordering uses the score, not the distance. This was observed in the running app, not in an automated test.
+Covered by automated tests (`src/engine/__tests__/risk.test.ts`). The car and the child at the crossing reach L3 through the escalation rule, the curve and the truck stay at L1 to L2, and the alert list is always sorted by score, not by distance. These are scripted scenarios, not real-world validation.
 
 ### Failure cases and limitations
 
 - **Simulated input.** All sensors are scripted. The app cannot show a real sensor fault.
 - **Unvalidated weights.** `w1..w4` and the evidence weights are reasonable guesses. They need tuning against real rides.
-- **Curve guide speed is a guide.** It comes from `v = sqrt(a_c · R)` with `a_c` at 3.0 m/s² dry and 2.1 m/s² wet or foggy. It ignores banking, load, tyre state and surface.
+- **Curve guide speed is a guide.** It comes from `v = sqrt(a_c · R)` with `a_c` at 3.0 m/s² dry and 2.1 m/s² on a wet road. Fog lowers visibility, not grip, so it does not change this limit. It ignores banking, load, tyre state and surface.
 - **Straight-line TTC.** No curve correction. A target that turns can show the wrong time.
 - **Night and fog.** Confidence falls, so the score falls too. A real danger in fog can look less urgent than a small danger in daylight.
 - **No rider adaptation.** A new rider and an experienced rider get the same thresholds.

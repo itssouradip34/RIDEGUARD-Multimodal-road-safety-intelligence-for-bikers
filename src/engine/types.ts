@@ -57,6 +57,8 @@ export interface RiskItem {
   v: number;
   score: number; // 0..100
   level: AlertLevel;
+  /** True when the escalation rule raised this item to the critical band. */
+  escalated: boolean;
   warning: string;
 }
 

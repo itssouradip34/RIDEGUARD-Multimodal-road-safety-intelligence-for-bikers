@@ -5,6 +5,8 @@ export function CurvePanel({ sim }: { sim: SimState }) {
   const curve = sim.curve;
   const speed = sim.environment.riderSpeed;
   const risky = curve ? speed > curve.recommendedSpeed : false;
+  const poorVisibility = sim.environment.fog > 0.3 || sim.environment.ambientLight < 40;
+  const wetRoad = sim.environment.rain > 0.3;
 
   return (
     <Card
@@ -17,7 +19,9 @@ export function CurvePanel({ sim }: { sim: SimState }) {
           <div className="mb-3 rounded border border-slate-700 bg-slate-800/40 p-2.5">
             <div className="text-[10px] uppercase tracking-wide text-slate-400">Advance warning · {curve.distance.toFixed(0)} m</div>
             <p className="mt-1 text-xs leading-snug text-slate-200">
-              Sharp left bend in {curve.distance.toFixed(0)} m. Poor visibility reported.{' '}
+              Sharp {curve.direction} bend in {curve.distance.toFixed(0)} m.
+              {poorVisibility ? ' Poor visibility.' : ''}
+              {wetRoad ? ' Wet road.' : ''}{' '}
               {risky ? `Reduce to about ${curve.recommendedSpeed.toFixed(0)} km/h.` : 'Hold current speed.'}
             </p>
           </div>

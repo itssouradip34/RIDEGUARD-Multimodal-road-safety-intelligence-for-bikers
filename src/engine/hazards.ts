@@ -13,21 +13,55 @@ export type HazardStatus =
   | 'under_verification'
   | 'high_confidence'
   | 'needs_review'
+  | 'repair_pending'
   | 'resolved';
+
+export type EvidenceKey = 'imu' | 'gps' | 'independentRider' | 'camera' | 'recent';
 
 /**
  * Evidence weights for the Hazard Confidence and Verification Engine.
  * These weights are illustrative for the prototype, not validated values.
+ * This is the default table (used for potholes). Each hazard kind has its own
+ * table below, and every table sums to 100.
  */
-export const EVIDENCE_WEIGHTS = {
+export const EVIDENCE_WEIGHTS: Record<EvidenceKey, number> = {
   imu: 20,
   gps: 20,
   independentRider: 30,
   camera: 20,
   recent: 10,
-} as const;
+};
 
-export type EvidenceKey = keyof typeof EVIDENCE_WEIGHTS;
+/**
+ * Only evidence that can exist for a kind carries weight. A waterlogged lane
+ * does not produce an IMU signature, so IMU is not counted for it. Otherwise
+ * those kinds could never pass 80 and never reach high confidence.
+ */
+const WEIGHTS_BY_KIND: Record<HazardKind, Partial<Record<EvidenceKey, number>>> = {
+  pothole: EVIDENCE_WEIGHTS,
+  speed_breaker: EVIDENCE_WEIGHTS,
+  obstruction: EVIDENCE_WEIGHTS,
+  waterlogging: { gps: 20, independentRider: 35, camera: 35, recent: 10 },
+  construction: { gps: 20, independentRider: 30, camera: 40, recent: 10 },
+  poor_illumination: { gps: 20, independentRider: 30, camera: 40, recent: 10 },
+  // Persistent features come from road geometry or incident records, so they do not expire.
+  sharp_curve: { gps: 30, independentRider: 30, camera: 40 },
+  accident_stretch: { gps: 30, independentRider: 30, camera: 40 },
+};
+
+const PERSISTENT: ReadonlySet<HazardKind> = new Set<HazardKind>(['sharp_curve', 'accident_stretch']);
+
+/** Minutes since the last report that still count as a recent report. */
+export const RECENT_MINUTES = 30;
+/** Minutes without a new report after which a non-persistent hazard needs review. */
+export const STALE_MINUTES = 60;
+/** Independent repair reports needed before a hazard is resolved. */
+export const REPAIRS_TO_RESOLVE = 2;
+/** High confidence also needs at least this many reports, whatever the score. */
+export const MIN_REPORTS_FOR_HIGH = 3;
+
+export const HIGH_CONFIDENCE_MIN = 85;
+export const UNDER_VERIFICATION_MIN = 55;
 
 export interface Hazard {
   id: string;
@@ -39,7 +73,13 @@ export interface Hazard {
   evidence: Record<EvidenceKey, boolean>;
   /** Minutes since the last report. */
   ageMinutes: number;
+  /**
+   * Stored lifecycle state. Only 'repair_pending' and 'resolved' are final here.
+   * Every other value is recalculated from the evidence by statusOf().
+   */
   status: HazardStatus;
+  /** Independent reports that the hazard has been repaired. */
+  repairReports?: number;
   note: string;
 }
 
@@ -54,36 +94,82 @@ export const KIND_META: Record<HazardKind, { label: string; detection: string; c
   construction: { label: 'Construction zone', detection: 'Rider / authority reports', color: '#9aa4b2' },
 };
 
-const STATUS_RULES: Array<{ min: number; status: HazardStatus }> = [
-  { min: 85, status: 'high_confidence' },
-  { min: 55, status: 'under_verification' },
-  { min: 0, status: 'active' },
-];
+export function isPersistent(kind: HazardKind): boolean {
+  return PERSISTENT.has(kind);
+}
 
-/** Confidence 0..100 from the evidence table, capped at 100. */
+/** The weight table for a hazard kind. Keys missing from the table do not apply. */
+export function weightsFor(kind: HazardKind): Partial<Record<EvidenceKey, number>> {
+  return WEIGHTS_BY_KIND[kind];
+}
+
+/** Evidence with the 'recent' flag taken from the report age, so the two never disagree. */
+export function evidenceOf(hazard: Hazard): Record<EvidenceKey, boolean> {
+  return { ...hazard.evidence, recent: hazard.ageMinutes <= RECENT_MINUTES };
+}
+
+/** Confidence 0..100 from the evidence table for this kind. */
 export function confidenceOf(hazard: Hazard): number {
+  const weights = weightsFor(hazard.kind);
+  const evidence = evidenceOf(hazard);
   let total = 0;
-  if (hazard.evidence.imu) total += EVIDENCE_WEIGHTS.imu;
-  if (hazard.evidence.gps) total += EVIDENCE_WEIGHTS.gps;
-  if (hazard.evidence.independentRider) total += EVIDENCE_WEIGHTS.independentRider;
-  if (hazard.evidence.camera) total += EVIDENCE_WEIGHTS.camera;
-  if (hazard.evidence.recent) total += EVIDENCE_WEIGHTS.recent;
+  for (const key of Object.keys(weights) as EvidenceKey[]) {
+    if (evidence[key]) total += weights[key] ?? 0;
+  }
   return Math.min(total, 100);
 }
 
-/** Old reports lose the recency weight and drop into review. */
+/** Kept for existing callers. Age is already counted through the 'recent' evidence. */
 export function effectiveConfidence(hazard: Hazard): number {
   if (hazard.status === 'resolved') return 0;
-  const base = confidenceOf(hazard);
-  const decay = hazard.ageMinutes > 90 ? 0.6 : hazard.ageMinutes > 30 ? 0.8 : 1;
-  return Math.round(base * decay);
+  return confidenceOf(hazard);
 }
 
 export function statusOf(hazard: Hazard): HazardStatus {
-  if (hazard.status === 'resolved' || hazard.status === 'needs_review') return hazard.status;
-  const score = effectiveConfidence(hazard);
-  const rule = STATUS_RULES.find((r) => score >= r.min);
-  return rule ? rule.status : 'active';
+  if (hazard.status === 'resolved' || hazard.status === 'repair_pending') return hazard.status;
+  if (!isPersistent(hazard.kind) && hazard.ageMinutes > STALE_MINUTES) return 'needs_review';
+  const score = confidenceOf(hazard);
+  if (score >= HIGH_CONFIDENCE_MIN && hazard.reports >= MIN_REPORTS_FOR_HIGH) return 'high_confidence';
+  if (score >= UNDER_VERIFICATION_MIN) return 'under_verification';
+  return 'active';
+}
+
+/** True when approaching riders should get a distance-based warning. */
+export function isWarnable(hazard: Hazard): boolean {
+  const status = statusOf(hazard);
+  return status === 'high_confidence' || status === 'under_verification' || status === 'repair_pending';
+}
+
+/** A new independent rider confirms the hazard still exists. */
+export function applyRiderConfirmation(hazard: Hazard): Hazard {
+  return {
+    ...hazard,
+    reports: hazard.reports + 1,
+    ageMinutes: 0,
+    status: 'active',
+    repairReports: 0,
+    evidence: { ...hazard.evidence, camera: true, independentRider: true, recent: true },
+    note: 'New rider confirmation with a camera frame. Confidence recalculated.',
+  };
+}
+
+/** One independent rider reports the hazard repaired. The second report resolves it. */
+export function applyRepairReport(hazard: Hazard): Hazard {
+  const repairs = (hazard.repairReports ?? 0) + 1;
+  if (repairs >= REPAIRS_TO_RESOLVE) {
+    return {
+      ...hazard,
+      repairReports: repairs,
+      status: 'resolved',
+      note: 'Two independent riders report a level surface. Warning removed from the alert radius.',
+    };
+  }
+  return {
+    ...hazard,
+    repairReports: repairs,
+    status: 'repair_pending',
+    note: `Repair reported by ${repairs} of ${REPAIRS_TO_RESOLVE} riders. Warning stays until it is independently confirmed.`,
+  };
 }
 
 export function statusLabel(status: HazardStatus): string {
@@ -96,6 +182,8 @@ export function statusLabel(status: HazardStatus): string {
       return 'High confidence';
     case 'needs_review':
       return 'Needs review';
+    case 'repair_pending':
+      return 'Repair pending';
     case 'resolved':
       return 'Resolved';
   }
@@ -111,6 +199,8 @@ export function statusColor(status: HazardStatus): string {
       return '#9fb8a6';
     case 'needs_review':
       return '#8b94a3';
+    case 'repair_pending':
+      return '#7fa6c9';
     case 'resolved':
       return '#5d6673';
   }
@@ -119,9 +209,10 @@ export function statusColor(status: HazardStatus): string {
 export function nextAction(hazard: Hazard): string {
   const status = statusOf(hazard);
   if (status === 'resolved') return 'No action. Remove the warning from the alert radius.';
+  if (status === 'repair_pending') return 'Keep the warning. One more independent rider must confirm the repair.';
   if (status === 'high_confidence') return 'Warn approaching riders at 300 m. No further checks needed.';
   if (status === 'under_verification') return 'Warn approaching riders and ask the next riders to confirm.';
-  if (status === 'needs_review') return 'Ask a rider to confirm or report the repair.';
+  if (status === 'needs_review') return 'No recent reports. Ask a rider to confirm the hazard or report the repair.';
   return 'Collect more evidence before showing a distance-based warning.';
 }
 
@@ -178,8 +269,8 @@ export const HAZARDS: Hazard[] = [
     reports: 4,
     evidence: { imu: false, gps: true, independentRider: true, camera: true, recent: false },
     ageMinutes: 52,
-    status: 'needs_review',
-    note: 'Geometry matches map data. No recent rider confirmation.',
+    status: 'high_confidence',
+    note: 'Geometry matches map data. Persistent feature, so it does not expire.',
   },
   {
     id: 'H-1028',
@@ -251,6 +342,7 @@ export const HAZARDS: Hazard[] = [
     evidence: { imu: false, gps: true, independentRider: true, camera: true, recent: false },
     ageMinutes: 240,
     status: 'resolved',
+    repairReports: 2,
     note: 'Two riders confirmed a level surface. Warning removed.',
   },
 ];

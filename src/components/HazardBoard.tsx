@@ -1,13 +1,15 @@
-import { useState } from 'react';
 import {
-  EVIDENCE_WEIGHTS,
-  HAZARDS,
   KIND_META,
+  REPAIRS_TO_RESOLVE,
+  applyRepairReport,
+  applyRiderConfirmation,
+  evidenceOf,
   effectiveConfidence,
   nextAction,
   statusColor,
   statusLabel,
   statusOf,
+  weightsFor,
 } from '../engine/hazards';
 import type { EvidenceKey, Hazard } from '../engine/hazards';
 import { Card, Pill } from './Card';
@@ -20,39 +22,15 @@ const EVIDENCE_LABEL: Record<EvidenceKey, string> = {
   recent: 'Recent',
 };
 
-export function HazardBoard({ onHazards }: { onHazards: (hazards: Hazard[]) => void }) {
-  const [hazards, setHazards] = useState<Hazard[]>(HAZARDS);
-
-  const update = (next: Hazard[]) => {
-    setHazards(next);
-    onHazards(next);
-  };
-
-  const confirm = (id: string) => {
-    update(
-      hazards.map((h) =>
-        h.id === id
-          ? {
-              ...h,
-              reports: h.reports + 1,
-              ageMinutes: 0,
-              status: 'under_verification',
-              evidence: { ...h.evidence, camera: true, independentRider: true, recent: true },
-              note: 'New rider confirmation with a camera frame. Confidence recalculated.',
-            }
-          : h,
-      ),
-    );
-  };
-
-  const reportRepair = (id: string) => {
-    update(
-      hazards.map((h) =>
-        h.id === id
-          ? { ...h, status: 'resolved', note: 'Two riders report a level surface. Warning removed from the alert radius.' }
-          : h,
-      ),
-    );
+export function HazardBoard({
+  hazards,
+  onHazards,
+}: {
+  hazards: Hazard[];
+  onHazards: (hazards: Hazard[]) => void;
+}) {
+  const change = (id: string, fn: (h: Hazard) => Hazard) => {
+    onHazards(hazards.map((h) => (h.id === id ? fn(h) : h)));
   };
 
   return (
@@ -67,6 +45,9 @@ export function HazardBoard({ onHazards }: { onHazards: (hazards: Hazard[]) => v
           const status = statusOf(h);
           const confidence = effectiveConfidence(h);
           const meta = KIND_META[h.kind];
+          const weights = weightsFor(h.kind);
+          const evidence = evidenceOf(h);
+          const applicable = (Object.keys(weights) as EvidenceKey[]).filter((k) => (weights[k] ?? 0) > 0);
           return (
             <div key={h.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-2.5">
               <div className="flex items-start justify-between gap-2">
@@ -90,17 +71,17 @@ export function HazardBoard({ onHazards }: { onHazards: (hazards: Hazard[]) => v
               </div>
 
               <div className="mt-1.5 flex flex-wrap gap-1">
-                {(Object.keys(EVIDENCE_WEIGHTS) as EvidenceKey[]).map((key) => (
+                {applicable.map((key) => (
                   <span
                     key={key}
                     className={`rounded px-1 py-0.5 text-[9px] ${
-                      h.evidence[key]
+                      evidence[key]
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : 'bg-slate-800/60 text-slate-500 line-through'
                     }`}
-                    title={`${EVIDENCE_LABEL[key]} +${EVIDENCE_WEIGHTS[key]}`}
+                    title={`${EVIDENCE_LABEL[key]} +${weights[key]}`}
                   >
-                    {EVIDENCE_LABEL[key]} +{EVIDENCE_WEIGHTS[key]}
+                    {EVIDENCE_LABEL[key]} +{weights[key]}
                   </span>
                 ))}
               </div>
@@ -114,16 +95,16 @@ export function HazardBoard({ onHazards }: { onHazards: (hazards: Hazard[]) => v
               {status !== 'resolved' ? (
                 <div className="mt-2 flex gap-1.5">
                   <button
-                    onClick={() => confirm(h.id)}
+                    onClick={() => change(h.id, applyRiderConfirmation)}
                     className="rounded-md bg-cyan-500/15 px-2 py-1 text-[10px] text-cyan-300 hover:bg-cyan-500/25"
                   >
                     Simulate rider confirm
                   </button>
                   <button
-                    onClick={() => reportRepair(h.id)}
+                    onClick={() => change(h.id, applyRepairReport)}
                     className="rounded-md bg-slate-800 px-2 py-1 text-[10px] text-slate-400 hover:bg-slate-700"
                   >
-                    Report repair
+                    Report repair ({h.repairReports ?? 0}/{REPAIRS_TO_RESOLVE})
                   </button>
                 </div>
               ) : null}
@@ -132,7 +113,7 @@ export function HazardBoard({ onHazards }: { onHazards: (hazards: Hazard[]) => v
         })}
       </div>
       <p className="mt-2 border-t border-slate-800 pt-2 text-[10px] leading-snug text-slate-500">
-        Weights are illustrative, not validated. Old reports lose the recency weight and move to review.
+        Weights are illustrative, not validated. Each hazard type counts only the evidence it can produce. Reports older than 30 minutes lose the recency weight, and non-persistent hazards with no report for 60 minutes move to review.
       </p>
     </Card>
   );
