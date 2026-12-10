@@ -321,7 +321,7 @@ Checked in the demo script by hand. In each phase, the highest score belongs to 
 
 ### Project licence
 
-MIT. Add a `LICENSE` file with the MIT text before you make the repository public.
+MIT. See the `LICENSE` file.
 
 ---
 
