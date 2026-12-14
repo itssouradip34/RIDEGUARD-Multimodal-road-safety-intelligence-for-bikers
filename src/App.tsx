@@ -1,62 +1,174 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertList, RiskBreakdown } from './components/AlertList';
 import { CurvePanel } from './components/CurvePanel';
 import { EmergencyPanel } from './components/EmergencyPanel';
 import { HazardBoard } from './components/HazardBoard';
 import { HazardMap } from './components/HazardMap';
 import { RadarPanel } from './components/RadarPanel';
+import { PhonePanel } from './components/PhonePanel';
+import { RecorderPanel } from './components/RecorderPanel';
 import { RiderView } from './components/RiderView';
+import { SourceBar } from './components/SourceBar';
 import { TrendChart } from './components/TrendChart';
 import { VisionPanel } from './components/VisionPanel';
 import type { TrendPoint } from './components/TrendChart';
 import { HAZARDS, ROUTE, statusOf } from './engine/hazards';
 import type { Hazard } from './engine/hazards';
+import { buildState } from './engine/pipeline';
+import { RideRecorder } from './engine/recorder';
 import { LEVEL_COLOR, LEVEL_NAME } from './engine/risk';
-import { LOOP_SECONDS, simulate } from './engine/simulation';
+import { LiveSource } from './engine/sources/liveSource';
+import { PhoneSource, requestMotionPermission } from './engine/sources/phoneSource';
+import { ReplaySource, parseJsonl } from './engine/sources/replaySource';
+import { SimulatedSource } from './engine/sources/simulatedSource';
+import { emptyFrame } from './engine/sources/sourceTypes';
+import type { SensorFrame, SensorSource, SourceMode, SourceStatus } from './engine/sources/sourceTypes';
 
-const PLAYBACK_RATE = 1;
+const TRAIL_SECONDS = 65;
+const DEFAULT_LIVE_URL = 'ws://127.0.0.1:8765';
+const SAMPLE_LOG_URL = `${import.meta.env.BASE_URL}replay/sample.jsonl`;
 
 export default function App() {
-  const [clock, setClock] = useState(6);
+  const [mode, setMode] = useState<SourceMode>('sim');
   const [running, setRunning] = useState(true);
+  const [frame, setFrame] = useState<SensorFrame>(emptyFrame);
+  const [status, setStatus] = useState<SourceStatus>('idle');
+  const [statusMessage, setStatusMessage] = useState('');
+  const [liveUrl, setLiveUrl] = useState(DEFAULT_LIVE_URL);
+  const [logFrames, setLogFrames] = useState<SensorFrame[] | null>(null);
+  const [logName, setLogName] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hazards, setHazards] = useState<Hazard[]>(HAZARDS);
+  const [trail, setTrail] = useState<Array<{ ts: number; risk: number; speed: number }>>([]);
 
+  const hazardsRef = useRef(hazards);
+  hazardsRef.current = hazards;
+  const simRef = useRef<SimulatedSource | null>(null);
+  const recorderRef = useRef(new RideRecorder());
+
+  // Load the bundled sample log the first time replay mode is opened.
   useEffect(() => {
-    if (!running) return;
-    let last = performance.now();
-    const id = window.setInterval(() => {
-      const now = performance.now();
-      const delta = ((now - last) / 1000) * PLAYBACK_RATE;
-      last = now;
-      setClock((c) => c + delta);
-    }, 200);
-    return () => window.clearInterval(id);
-  }, [running]);
+    if (mode !== 'replay' || logFrames) return;
+    let cancelled = false;
+    fetch(SAMPLE_LOG_URL)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((text) => {
+        if (cancelled) return;
+        const parsed = parseJsonl(text);
+        setLogFrames(parsed.frames);
+        setLogName('sample.jsonl');
+        if (parsed.errors.length) setStatusMessage(`${parsed.errors.length} bad lines skipped, first: ${parsed.errors[0]}`);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setStatus('error');
+          setStatusMessage(`Could not load the sample log: ${String(e)}`);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, logFrames]);
 
-  const sim = useMemo(() => simulate(clock, hazards), [clock, hazards]);
+  // One source at a time. Changing mode, log or address builds a fresh source.
+  useEffect(() => {
+    let source: SensorSource;
+    if (mode === 'sim') {
+      const sim = new SimulatedSource(() => hazardsRef.current);
+      simRef.current = sim;
+      source = sim;
+    } else if (mode === 'replay') {
+      if (!logFrames) return;
+      simRef.current = null;
+      source = new ReplaySource(logFrames);
+    } else if (mode === 'phone') {
+      simRef.current = null;
+      source = new PhoneSource();
+    } else {
+      simRef.current = null;
+      source = new LiveSource(liveUrl);
+    }
+    if (!running) {
+      setStatus('idle');
+      setStatusMessage(mode === 'phone' ? 'Press Start sensors to allow GPS and motion access' : 'Paused');
+      return;
+    }
+    source.start({
+      onFrame: (f) => {
+        setFrame(f);
+        recorderRef.current.add(f);
+      },
+      onStatus: (s, m) => {
+        setStatus(s);
+        setStatusMessage(m ?? '');
+      },
+    });
+    return () => source.stop();
+  }, [mode, running, logFrames, liveUrl]);
+
+  // In simulated mode a hazard edit must show at once, even while paused.
+  useEffect(() => {
+    if (mode === 'sim') simRef.current?.emitNow();
+  }, [hazards, mode]);
+
+  const changeMode = useCallback((next: SourceMode) => {
+    setMode(next);
+    setFrame(emptyFrame());
+    setTrail([]);
+    setSelectedId(null);
+    // Phone sensors wait for a tap, because iPhones only ask for permission after one.
+    setRunning(next !== 'phone');
+  }, []);
+
+  const toggleRunning = useCallback(() => {
+    if (mode === 'phone' && !running) {
+      requestMotionPermission().then((result) => {
+        if (result === 'denied') {
+          setStatus('error');
+          setStatusMessage('Motion sensor permission was denied. Allow it in the browser settings, then try again.');
+          return;
+        }
+        setRunning(true);
+      });
+      return;
+    }
+    setRunning((r) => !r);
+  }, [mode, running]);
+
+  const loadLog = useCallback((file: File) => {
+    file.text().then((text) => {
+      const parsed = parseJsonl(text);
+      setLogFrames(parsed.frames);
+      setLogName(file.name);
+      setFrame(emptyFrame());
+      setTrail([]);
+      setStatusMessage(parsed.errors.length ? `${parsed.errors.length} bad lines skipped, first: ${parsed.errors[0]}` : '');
+    });
+  }, []);
+
+  const sim = useMemo(() => buildState(frame), [frame]);
+  const liveProblem = (mode === 'live' || mode === 'phone') && (status === 'stale' || status === 'error');
+
+  // Rolling 60 s trail for the trend chart, one point every half second.
+  useEffect(() => {
+    const now = performance.now() / 1000;
+    setTrail((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && now - last.ts < 0.5) return prev;
+      const next = [...prev, { ts: now, risk: Math.round(sim.topRisk?.score ?? 0), speed: Math.round(sim.environment.riderSpeed) }];
+      return next.filter((p) => now - p.ts <= TRAIL_SECONDS);
+    });
+  }, [sim]);
 
   const history = useMemo<TrendPoint[]>(() => {
-    const points: TrendPoint[] = [];
-    for (let back = 60; back >= 0; back -= 5) {
-      const s = simulate(clock - back, hazards);
-      points.push({
-        t: -back,
-        risk: Math.round(s.topRisk?.score ?? 0),
-        speed: Math.round(s.environment.riderSpeed),
-      });
-    }
-    return points;
-  }, [clock, hazards]);
+    const now = trail.length ? trail[trail.length - 1].ts : 0;
+    return trail.map((p) => ({ t: Math.round((p.ts - now) * 10) / 10, risk: p.risk, speed: p.speed }));
+  }, [trail]);
 
   const selected = sim.risks.find((r) => r.detection.id === selectedId) ?? sim.topRisk;
   const topLevel = sim.topRisk?.level ?? 0;
 
-  const routeIndex = Math.min(
-    ROUTE.length - 1,
-    Math.floor(((sim.time % LOOP_SECONDS) / LOOP_SECONDS) * ROUTE.length),
-  );
-  const riderPosition = ROUTE[routeIndex];
+  const riderPosition: [number, number] = frame.position ?? ROUTE[0];
 
   const activeHazards = hazards.filter((h) => statusOf(h) !== 'resolved').length;
 
@@ -90,15 +202,30 @@ export default function App() {
             >
               L{topLevel} · {LEVEL_NAME[topLevel]} · {sim.topRisk ? sim.topRisk.score.toFixed(0) : 0}
             </span>
-            <button
-              onClick={() => setRunning((r) => !r)}
-              className="rounded border border-slate-700 px-3 py-1.5 text-slate-300 hover:border-slate-500"
-            >
-              {running ? 'Pause' : 'Play'}
-            </button>
           </div>
         </div>
       </header>
+
+      <SourceBar
+        mode={mode}
+        onMode={changeMode}
+        status={status}
+        message={statusMessage}
+        running={running}
+        onToggle={toggleRunning}
+        liveUrl={liveUrl}
+        onLiveUrl={setLiveUrl}
+        logName={logName}
+        onLoadLog={loadLog}
+      />
+      {liveProblem && (
+        <div className="mx-auto mt-3 max-w-[1400px] px-4">
+          <div className="rounded border border-red-900 bg-red-950/40 px-4 py-2 text-[11px] text-red-300">
+            Sensor feed {status === 'stale' ? 'is stale' : 'has a problem'}: {statusMessage}. The alerts below come from
+            the last data received and must not be trusted.
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto mt-4 grid max-w-[1400px] grid-cols-1 gap-4 px-4 lg:grid-cols-12">
         <div className="lg:col-span-5">
@@ -122,7 +249,12 @@ export default function App() {
         </div>
 
         <div className="lg:col-span-7">
-          <HazardMap hazards={hazards} riderPosition={riderPosition} time={sim.time} />
+          <HazardMap
+            hazards={hazards}
+            riderPosition={riderPosition}
+            time={sim.time}
+            follow={mode === 'phone' && frame.gps ? riderPosition : null}
+          />
         </div>
         <div className="lg:col-span-5">
           <HazardBoard hazards={hazards} onHazards={setHazards} />
@@ -132,13 +264,22 @@ export default function App() {
           <TrendChart history={history} />
         </div>
         <div className="lg:col-span-5">
-          <EmergencyPanel riderSpeed={sim.environment.riderSpeed} onCrashStart={() => setRunning(false)} />
+          <EmergencyPanel riderSpeed={sim.environment.riderSpeed} onCrashStart={() => mode !== 'live' && setRunning(false)} />
+        </div>
+
+        {mode === 'phone' && (
+          <div className="lg:col-span-6">
+            <PhonePanel frame={frame} />
+          </div>
+        )}
+        <div className={mode === 'phone' ? 'lg:col-span-6' : 'lg:col-span-12'}>
+          <RecorderPanel recorder={recorderRef.current} />
         </div>
 
         <div className="lg:col-span-12">
           <div className="rounded-lg border border-slate-800 bg-slate-900 px-4 py-3 text-[10px] leading-relaxed text-slate-500">
-            <strong className="text-slate-400">Simulation notice.</strong> Hardware is simulated: camera, radar and phone
-            sensors are replaced by a scripted sensor stream. Risk weights, evidence weights and curve guide speeds are
+            <strong className="text-slate-400">Input notice.</strong> In Simulated mode the sensors are replaced by a scripted
+            stream. In Replay and Live mode the engine reads recorded or streamed frames and has no way to check them. Risk weights, evidence weights and curve guide speeds are
             prototype values, not validated safety coefficients. The map tiles need an internet connection.
           </div>
         </div>

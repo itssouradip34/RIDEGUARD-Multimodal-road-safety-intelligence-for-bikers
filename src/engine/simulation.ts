@@ -1,8 +1,9 @@
-import { HAZARDS, confidenceOf, isWarnable } from './hazards';
+import { HAZARDS, ROUTE, confidenceOf, isWarnable } from './hazards';
 import type { Hazard } from './hazards';
 import { buildRadarTargets, curveSafeSpeed, lateralAcceleration, lateralLimitFor } from './radar';
-import { decideDelivery } from './delivery';
-import { computeRisk, clamp } from './risk';
+import { buildState } from './pipeline';
+import { clamp } from './risk';
+import type { SensorFrame } from './sources/sourceTypes';
 import type { CurveState, Detection, Environment, HeadPose, SimState } from './types';
 
 export const LOOP_SECONDS = 120;
@@ -253,26 +254,24 @@ function detectionsAt(t: number, env: Environment, hazards: Hazard[]): { detecti
   return { detections, curve };
 }
 
-export function simulate(time: number, hazards: Hazard[] = HAZARDS): SimState {
+/** One scripted sensor frame. This is the same shape a live or replay source delivers. */
+export function simulateFrame(time: number, hazards: Hazard[] = HAZARDS): SensorFrame {
   const t = ((time % LOOP_SECONDS) + LOOP_SECONDS) % LOOP_SECONDS;
   const environment = environmentAt(t);
   const { detections, curve } = detectionsAt(t, environment, hazards);
-  const risks = detections
-    .map((d) => computeRisk(d, environment))
-    .sort((a, b) => b.score - a.score);
-
-  const topRisk = risks[0] ?? null;
-  const lookAwayS = lookAwaySecondsAt(t);
+  const routeIndex = Math.min(ROUTE.length - 1, Math.floor((t / LOOP_SECONDS) * ROUTE.length));
 
   return {
     time: t,
     environment,
     detections,
-    risks,
-    topRisk,
     curve,
     phase: phaseAt(t),
-    lookAwayS,
-    delivery: decideDelivery(topRisk, environment.headPose, lookAwayS),
+    lookAwayS: lookAwaySecondsAt(t),
+    position: ROUTE[routeIndex],
   };
+}
+
+export function simulate(time: number, hazards: Hazard[] = HAZARDS): SimState {
+  return buildState(simulateFrame(time, hazards));
 }
