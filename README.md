@@ -112,6 +112,12 @@ Logic lives in `src/engine/delivery.ts` and is covered by `src/engine/__tests__/
 
 The hold times are prototype values, not validated. The Vision panel shows the current channel and the time left in a hold.
 
+### Front camera simulation
+
+The Vision panel draws the simulated front camera with a pinhole model (`src/engine/camera.ts`, tests in `src/engine/__tests__/camera.test.ts`). Every object is placed from its distance and bearing, and sized from a typical real-world width and height for its class, so farther objects are smaller and sit nearer the horizon. Fog washes out distant objects, night dims them but keeps lamps lit, and the label shows a class name, range and detector-style confidence. Camera height and field of view are prototype values, not a calibrated camera.
+
+The same maths runs backwards: `rangeFromBoxWidth`, `rangeFromGroundRow` and `bearingFromPixelX` turn a real detector box into a distance and bearing, so a real camera model can feed the same `Detection` objects later. Lead traffic ahead (a car, a bus, a two-wheeler) is scripted in `simulation.ts`, with the gap integrated from the closing speed. It stays informational and never raises an alert on its own.
+
 ### Risk engine
 
 Every detection gets one score:

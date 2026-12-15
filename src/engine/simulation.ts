@@ -75,7 +75,7 @@ export function environmentAt(t: number): Environment {
   return {
     riderSpeed: 44 + 7 * Math.sin(t / 9) + (between(t, 90, 120) ? 6 : 0),
     fog: clamp(fog),
-    ambientLight: night ? 16 + 10 * gauss(t, 40, 9) : 420 + 600 * Math.sin(t / 25),
+    ambientLight: night ? 16 + 10 * gauss(t, 40, 9) : Math.max(0, 420 + 600 * Math.sin(t / 25)),
     headPose: headPoseAt(t),
     rain: clamp(rain),
   };
@@ -108,6 +108,49 @@ function detectionsAt(t: number, env: Environment, hazards: Hazard[]): { detecti
       sources: ['radar', 'camera', 'imu'],
       detail: `Relative speed ${(target.relativeSpeed * 3.6).toFixed(0)} km/h · vehicle at ${target.absoluteSpeed.toFixed(0)} km/h`,
     });
+  }
+
+  // --- Module 1: lead traffic ahead (camera only, informational) -------------
+  // Gap follows distance = base + amp * sin(t / period), and closing speed is its
+  // derivative, so the gap and the closing speed always agree. Low severity on
+  // purpose: a car holding a steady gap is not a conflict.
+  const leadOpen = between(t, 0, 16) || between(t, 88, 120);
+  if (leadOpen) {
+    const leads: Array<{
+      id: string;
+      kind: 'vehicle' | 'bus' | 'two_wheeler';
+      label: string;
+      bearing: number;
+      base: number;
+      amp: number;
+      period: number;
+      severity: number;
+      active: boolean;
+    }> = [
+      { id: 'lead-car', kind: 'vehicle', label: 'Car ahead, own lane', bearing: 0, base: 31, amp: 5, period: 7, severity: 0.4, active: true },
+      { id: 'lead-bus', kind: 'bus', label: 'Bus ahead, right lane', bearing: 7, base: 58, amp: 4, period: 9, severity: 0.45, active: t < 16 },
+      { id: 'lead-bike', kind: 'two_wheeler', label: 'Two-wheeler ahead, left lane', bearing: -9, base: 19, amp: 3, period: 5, severity: 0.5, active: t >= 88 },
+    ];
+    for (const lead of leads) {
+      if (!lead.active) continue;
+      const distance = lead.base + lead.amp * Math.sin(t / lead.period);
+      const closing = -((lead.amp / lead.period) * Math.cos(t / lead.period));
+      detections.push({
+        id: lead.id,
+        kind: lead.kind,
+        label: lead.label,
+        bearing: lead.bearing,
+        distance,
+        closing,
+        ttc: withTtc(distance, closing),
+        module: 1,
+        severity: lead.severity,
+        probability: 0.1,
+        confidence: clamp(0.93 - 0.4 * env.fog - distance / 500),
+        sources: ['camera'],
+        detail: `Simulated camera track · gap about ${distance.toFixed(0)} m, closing ${(closing * 3.6).toFixed(1)} km/h`,
+      });
+    }
   }
 
   // --- Module 5: pedestrian in the school zone ------------------------------

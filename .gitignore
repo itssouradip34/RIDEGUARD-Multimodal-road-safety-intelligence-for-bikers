@@ -18,3 +18,5 @@ ml/.venv/
 ml/runs/
 datasets/
 public/models/*.onnx
+
+runs/
