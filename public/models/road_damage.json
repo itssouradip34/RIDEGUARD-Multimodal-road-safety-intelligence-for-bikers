@@ -1,0 +1,31 @@
+{
+  "name": "road_damage",
+  "file": "road_damage.onnx",
+  "exported": "2026-12-15",
+  "source_weights": "best.pt",
+  "ultralytics_version": "8.4.239",
+  "input": {
+    "width": 640,
+    "height": 640,
+    "layout": "NCHW",
+    "color": "RGB",
+    "scale": "pixel / 255",
+    "resize": "letterbox, keep aspect ratio, pad with grey 114"
+  },
+  "output": {
+    "shape": [
+      1,
+      8,
+      8400
+    ],
+    "format": "YOLOv8: columns of [cx, cy, w, h, class scores]. No objectness value. Needs NMS."
+  },
+  "classes": [
+    "longitudinal_crack",
+    "transverse_crack",
+    "alligator_crack",
+    "pothole"
+  ],
+  "keep_classes": null,
+  "licence_note": "Ultralytics YOLO code and weights are AGPL-3.0. Fine for research. Before shipping this app to users, either comply with the AGPL or retrain the same data with an Apache-licensed detector."
+}

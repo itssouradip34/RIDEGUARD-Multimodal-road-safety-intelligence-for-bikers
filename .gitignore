@@ -20,3 +20,6 @@ datasets/
 public/models/*.onnx
 
 runs/
+
+# Stray export from 03_export_onnx.py
+/yolov8n.onnx
