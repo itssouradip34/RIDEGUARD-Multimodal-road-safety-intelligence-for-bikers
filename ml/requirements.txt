@@ -1,0 +1,8 @@
+# Install PyTorch first, with CUDA, as shown in the instructions. Then:
+ultralytics>=8.3
+onnx
+onnxruntime
+opencv-python
+numpy
+pillow
+huggingface_hub

@@ -7,3 +7,14 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+ml/.venv/
+ml/runs/
+datasets/
+public/models/*.onnx
+
+.venv/
+ml/.venv/
+ml/runs/
+datasets/
+public/models/*.onnx
