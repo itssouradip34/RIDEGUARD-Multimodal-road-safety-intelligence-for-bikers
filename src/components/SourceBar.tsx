@@ -5,6 +5,7 @@ const MODES: Array<{ id: SourceMode; label: string }> = [
   { id: 'replay', label: 'Replay log' },
   { id: 'live', label: 'Live sensors' },
   { id: 'phone', label: 'Phone sensors' },
+  { id: 'bluetooth', label: 'Bluetooth' },
 ];
 
 const STATUS_COLOR: Record<SourceStatus, string> = {
@@ -35,7 +36,9 @@ export function SourceBar(p: Props) {
       ? p.running ? 'Disconnect' : 'Connect'
       : p.mode === 'phone'
         ? p.running ? 'Stop sensors' : 'Start sensors'
-        : p.running ? 'Pause' : 'Play';
+        : p.mode === 'bluetooth'
+          ? p.running ? 'Disconnect Bluetooth' : 'Connect Bluetooth'
+          : p.running ? 'Pause' : 'Play';
   return (
     <div className="mx-auto mt-3 flex max-w-[1400px] flex-wrap items-center gap-3 px-4 text-[11px]">
       <div className="flex overflow-hidden rounded border border-slate-700">

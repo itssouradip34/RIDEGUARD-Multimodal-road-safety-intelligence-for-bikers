@@ -51,7 +51,7 @@ export interface SensorFrame {
   label?: string;
 }
 
-export type SourceMode = 'sim' | 'replay' | 'live' | 'phone';
+export type SourceMode = 'sim' | 'replay' | 'live' | 'phone' | 'bluetooth';
 
 export type SourceStatus = 'idle' | 'connecting' | 'connected' | 'stale' | 'error' | 'ended';
 

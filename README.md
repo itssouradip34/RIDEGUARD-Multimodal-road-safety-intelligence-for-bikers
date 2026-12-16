@@ -112,6 +112,12 @@ Logic lives in `src/engine/delivery.ts` and is covered by `src/engine/__tests__/
 
 The hold times are prototype values, not validated. The Vision panel shows the current channel and the time left in a hold.
 
+### Bluetooth sensor bridge
+
+A phone can also read sensor data through Bluetooth. The ESP32 firmware in `bluetooth/` collects sensor inputs, builds the same `SensorFrame` JSON object, and sends it in chunks over a BLE notify characteristic (Nordic UART Service). The phone joins the chunks and sends each frame through `parseFrame()` and the normal risk pipeline. The phone adds its own GPS speed and position because the bridge has no GPS. Firmware, input line formats, wiring notes and limits are in `bluetooth/README.md`. The firmware is a reference and was not tested on hardware. The dashboard side is `src/engine/sources/bluetoothSource.ts`.
+
+Web Bluetooth needs Chrome or Edge on an HTTPS page. Select **Bluetooth** mode and tap **Connect Bluetooth**, then pick `RIDERGUARD`. With `RG_BENCH_DEMO=1` the bridge sends scripted data, so the link and alerts can be tried without sensors.
+
 ### Front camera simulation
 
 The Vision panel draws the simulated front camera with a pinhole model (`src/engine/camera.ts`, tests in `src/engine/__tests__/camera.test.ts`). Every object is placed from its distance and bearing, and sized from a typical real-world width and height for its class, so farther objects are smaller and sit nearer the horizon. Fog washes out distant objects, night dims them but keeps lamps lit, and the label shows a class name, range and detector-style confidence. Camera height and field of view are prototype values, not a calibrated camera.
@@ -227,6 +233,16 @@ npm run build     # production build
 ```
 
 The same checks run on every push through `.github/workflows/ci.yml`.
+
+### Bluetooth bridge firmware
+
+```powershell
+cd bluetooth
+pio run -t upload
+pio device monitor
+```
+
+PlatformIO and an ESP32 dev board are needed. For the phone, start `npm run dev:phone` (HTTPS on port 5174) and open it in Chrome.
 
 ### Demo scenario execution
 

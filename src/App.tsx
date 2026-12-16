@@ -17,6 +17,7 @@ import type { Hazard } from './engine/hazards';
 import { buildState } from './engine/pipeline';
 import { RideRecorder } from './engine/recorder';
 import { LEVEL_COLOR, LEVEL_NAME } from './engine/risk';
+import { BluetoothSource } from './engine/sources/bluetoothSource';
 import { LiveSource } from './engine/sources/liveSource';
 import { PhoneSource, requestMotionPermission } from './engine/sources/phoneSource';
 import { ReplaySource, parseJsonl } from './engine/sources/replaySource';
@@ -84,13 +85,22 @@ export default function App() {
     } else if (mode === 'phone') {
       simRef.current = null;
       source = new PhoneSource();
+    } else if (mode === 'bluetooth') {
+      simRef.current = null;
+      source = new BluetoothSource();
     } else {
       simRef.current = null;
       source = new LiveSource(liveUrl);
     }
     if (!running) {
       setStatus('idle');
-      setStatusMessage(mode === 'phone' ? 'Press Start sensors to allow GPS and motion access' : 'Paused');
+      setStatusMessage(
+        mode === 'phone'
+          ? 'Press Start sensors to allow GPS and motion access'
+          : mode === 'bluetooth'
+            ? 'Press Connect Bluetooth to pair with the RIDERGUARD bridge'
+            : 'Paused',
+      );
       return;
     }
     source.start({
@@ -116,11 +126,15 @@ export default function App() {
     setFrame(emptyFrame());
     setTrail([]);
     setSelectedId(null);
-    // Phone sensors wait for a tap, because iPhones only ask for permission after one.
-    setRunning(next !== 'phone');
+    // Phone sensors and Bluetooth wait for a tap: permission and pairing need a user action.
+    setRunning(next !== 'phone' && next !== 'bluetooth');
   }, []);
 
   const toggleRunning = useCallback(() => {
+    if (mode === 'bluetooth') {
+      setRunning((r) => !r);
+      return;
+    }
     if (mode === 'phone' && !running) {
       requestMotionPermission().then((result) => {
         if (result === 'denied') {
@@ -147,7 +161,8 @@ export default function App() {
   }, []);
 
   const sim = useMemo(() => buildState(frame), [frame]);
-  const liveProblem = (mode === 'live' || mode === 'phone') && (status === 'stale' || status === 'error');
+  const liveProblem =
+    (mode === 'live' || mode === 'phone' || mode === 'bluetooth') && (status === 'stale' || status === 'error');
 
   // Rolling 60 s trail for the trend chart, one point every half second.
   useEffect(() => {
