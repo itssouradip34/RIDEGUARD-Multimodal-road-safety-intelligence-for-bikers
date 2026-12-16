@@ -1,7 +1,7 @@
 {
   "name": "road_damage",
   "file": "road_damage.onnx",
-  "exported": "2026-12-15",
+  "exported": "2026-12-16",
   "source_weights": "best.pt",
   "ultralytics_version": "8.4.239",
   "input": {
